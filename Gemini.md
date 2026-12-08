@@ -1,30 +1,21 @@
-# Scenario Analysis System Orchestration
+# GEMINI.md — `@marionette/scenario-analysis-engine`
 
-This project follows a 4-stage development process to build a Hollywood Script Intelligence System.
+> **단일 기준 문서(SSOT)**: 본 저장소의 모든 경계·불변 원칙·검증 게이트는 루트 [`AGENTS.md`](./AGENTS.md)를 따른다.
 
-## Project Structure (Orchestration)
+## 핵심 요약
 
-- `src/fetcher/`: (Stage 1) Data pipeline - Screenplay scraping & Box office data collection.
-- `src/analyzer/`: (Stage 2) Creative NLP - Narrative arc, emotion, and character analysis.
-- `src/predictor/`: (Stage 3) Market Intelligence - ROI, success, and MPAA rating prediction.
-- `src/ui/`: (Stage 4) Visualization Dashboard - Next.js based interface (to be implemented later).
-
-## Orchestration Flow
-
-1.  **Ingestion**: Screenplay (Fountain/PDF) via `Fetcher`.
-2.  **Parsing**: Convert script to structured JSON objects.
-3.  **Analysis**: Extract features (beats, sentiment, network) via `Analyzer`.
-4.  **Prediction**: Input features into ML models via `Predictor`.
-5.  **Output**: Generate reports and visualization data.
-
-## AI-Native Development Engine (Autoresearch)
-
-Inspired by autonomous AI research loops, the development of core analytical models (Stages 2 & 3) will utilize an `autoresearch` approach:
-- **Agent Loop**: An autonomous agent iteratively modifies a single target file (e.g., the prediction model) to optimize a specific, deterministic metric (e.g., Box Office MAPE, Trope Matching F1 Score).
-- **Fixed Budget**: Each agent experiment runs for a fixed time budget to ensure comparable iterations.
-- **Human Role**: Human developers focus on optimizing the `autoresearch_integration.md` (the agent's prompt/goals) rather than manually tuning model architectures.
-
-## Environment Guide
-- **Runtime**: Bun
-- **Language**: TypeScript
-- **Entry**: `index.ts` (orchestrator)
+- **역할**: Marionette Production OS와 연동되는 **어댑터 격리형 Script Intelligence 분석 엔진** (`marionette-ai`와 대칭 구조, System of Record 및 UI 비소유).
+- **스택**: Node.js `>= 22` (ESM) · TypeScript (`strict: true`) · `npm` · `Vitest` · `Zod v4` · `ESLint 9` · `node:sqlite` · `unpdf`.
+- **디렉터리 구조**:
+  - `src/contracts/`: Production OS 호환 Zod v4 도메인·분석 DTO 및 SHA-256 해시 계약
+  - `src/fetcher/`: FDX · 충무로(`indent`/`heading`) · 영문 Fountain · PDF(`unpdf`) 다중 포맷 정규화 파서
+  - `src/analyzer/`: Creative NLP 결정론적 분석기 (턴포인트, 8시퀀스, 늘어짐 탐지, 인물 SNA, 화자 변별력)
+  - `src/predictor/`: Market Intelligence 결정론적 분석기 (기본 프로필: 한국 KMRB·KOFIC KRW, 글로벌 옵션: MPAA·USD)
+  - `src/feasibility/`: Production Feasibility 결정론적 분석기 (로케이션, 시간대, 물리 액션/화면/대사 분리 VFX 티어링)
+  - `src/server/`: `advisoryOnly: true` HTTP 어댑터 서버 (`GET /api/health`, `POST /api/v1/analyses`, `GET /api/v1/analyses/:jobId`) 및 `Idempotency-Key` + `node:sqlite` 잡 저장소
+- **문서 맵**:
+  - [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)
+  - [`docs/TECH_STACK.md`](./docs/TECH_STACK.md)
+  - [`docs/API_AND_DOMAIN_CONTRACT.md`](./docs/API_AND_DOMAIN_CONTRACT.md)
+  - [`docs/AUTORESEARCH_GUIDE.md`](./docs/AUTORESEARCH_GUIDE.md)
+- **필수 검증**: `npm run check` (`lint && typecheck && test && build`)

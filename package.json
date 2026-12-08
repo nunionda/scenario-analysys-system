@@ -1,28 +1,30 @@
 {
-  "name": "scenario-analysys-system",
-  "module": "index.ts",
+  "name": "@marionette/scenario-analysis-engine",
+  "version": "0.1.0",
   "type": "module",
   "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "test": "bun test",
-    "test:file": "bun test",
     "lint": "eslint .",
     "lint:file": "eslint",
-    "lint:claude": "bun run lint",
-    "index:test": "bun run index.test.ts"
-  },
-  "devDependencies": {
-    "@types/bun": "latest",
-    "@typescript-eslint/eslint-plugin": "^8.57.1",
-    "@typescript-eslint/parser": "^8.57.1",
-    "eslint": "^10.0.3"
-  },
-  "peerDependencies": {
-    "typescript": "^5.9.3"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:file": "vitest run",
+    "build": "tsc -p tsconfig.build.json",
+    "check": "npm run lint && npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {
-    "@types/pdf-parse": "^1.1.5",
-    "pdf-parse": "^2.4.5"
+    "unpdf": "^1.2.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@typescript-eslint/eslint-plugin": "^8.57.1",
+    "@typescript-eslint/parser": "^8.57.1",
+    "eslint": "^9.39.2",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.0"
   }
 }

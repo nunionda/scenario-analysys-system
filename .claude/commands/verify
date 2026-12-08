@@ -1,7 +1,6 @@
-Run the full verification suite to confirm everything works.
+Run the full Production OS verification gate to confirm everything works.
 
 Instructions:
-1. Run `bun run typecheck` — report any type errors.
-2. Run `bun run test` — report any test failures.
-3. Run `bun run lint` — report any lint errors.
-4. If all pass, confirm with a summary. If any fail, fix the issues and re-run.
+1. Run `npm run check` (`lint && typecheck && test && build`).
+2. Report any lint, type, test, or build failures with file paths and error messages.
+3. If all pass, confirm with a concise summary. If any fail, fix the issues and re-run.
