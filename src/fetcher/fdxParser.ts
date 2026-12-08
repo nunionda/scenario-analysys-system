@@ -1,6 +1,5 @@
 import { EngineError } from "../contracts/errors.js";
 import {
-  normalizeSceneNumberToken,
   type ScriptBlock,
   type ScriptBlockType,
   type ScriptSceneInput,
@@ -27,6 +26,13 @@ const VALID_BLOCK_TYPES = new Set<ScriptBlockType>([
   "Dialogue",
   "Parenthetical",
 ]);
+
+interface XmlNode {
+  tag: string;
+  attrs: Record<string, string>;
+  children: XmlNode[];
+  textParts: string[];
+}
 
 function escapeXml(value: string): string {
   return value
@@ -78,30 +84,172 @@ function parseAttributes(rawAttrs: string): Record<string, string> {
   return attrs;
 }
 
-function extractParagraphText(innerXml: string): string {
-  const textParts: string[] = [];
-  const textRegex = /<Text(?:\s[^>]*)?>([\s\S]*?)<\/Text>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = textRegex.exec(innerXml)) !== null) {
-    textParts.push(unescapeXml(match[1] ?? ""));
+/**
+ * Deterministic strict XML tree parser that validates balanced nesting and closing tags
+ * so truncated or malformed FDX documents are explicitly rejected.
+ */
+function parseStrictXmlRoot(xml: string): XmlNode {
+  const stripped = xml
+    .replace(/^\uFEFF/, "")
+    .replace(/<\?xml\b[^?]*\?>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "");
+
+  if (stripped.includes("<!--")) {
+    throw new EngineError("INVALID_INPUT", "Invalid FDX XML: unclosed comment");
   }
-  if (textParts.length > 0) {
-    return textParts.join("");
+
+  const stack: XmlNode[] = [];
+  let root: XmlNode | null = null;
+  let pos = 0;
+  const len = stripped.length;
+
+  while (pos < len) {
+    const lt = stripped.indexOf("<", pos);
+    if (lt === -1) {
+      const trailing = stripped.slice(pos);
+      if (trailing.trim().length > 0) {
+        if (stack.length === 0) {
+          throw new EngineError(
+            "INVALID_INPUT",
+            "Invalid FDX XML: unexpected text outside root element",
+          );
+        }
+        stack[stack.length - 1]!.textParts.push(unescapeXml(trailing));
+      }
+      break;
+    }
+
+    if (lt > pos) {
+      const textChunk = stripped.slice(pos, lt);
+      if (stack.length > 0) {
+        stack[stack.length - 1]!.textParts.push(unescapeXml(textChunk));
+      } else if (textChunk.trim().length > 0) {
+        throw new EngineError(
+          "INVALID_INPUT",
+          "Invalid FDX XML: unexpected text before root element",
+        );
+      }
+    }
+
+    // Handle CDATA sections cleanly
+    if (stripped.startsWith("<![CDATA[", lt)) {
+      const cdataEnd = stripped.indexOf("]]>", lt + 9);
+      if (cdataEnd === -1) {
+        throw new EngineError("INVALID_INPUT", "Invalid FDX XML: unclosed CDATA section");
+      }
+      if (stack.length > 0) {
+        stack[stack.length - 1]!.textParts.push(stripped.slice(lt + 9, cdataEnd));
+      }
+      pos = cdataEnd + 3;
+      continue;
+    }
+
+    const gt = stripped.indexOf(">", lt + 1);
+    if (gt === -1) {
+      throw new EngineError("INVALID_INPUT", "Invalid FDX XML: unclosed tag");
+    }
+
+    const rawTag = stripped.slice(lt + 1, gt).trim();
+    pos = gt + 1;
+
+    if (!rawTag) {
+      throw new EngineError("INVALID_INPUT", "Invalid FDX XML: empty tag");
+    }
+
+    // Closing tag
+    if (rawTag.startsWith("/")) {
+      const closeName = rawTag.slice(1).trim();
+      const top = stack.pop();
+      if (!top || top.tag !== closeName) {
+        throw new EngineError(
+          "INVALID_INPUT",
+          `Invalid FDX XML: mismatched closing tag </${closeName}>`,
+        );
+      }
+      continue;
+    }
+
+    const selfClosing = rawTag.endsWith("/");
+    const tagBody = selfClosing ? rawTag.slice(0, -1).trim() : rawTag;
+    const tagMatch = tagBody.match(/^([A-Za-z_][\w:.-]*)([\s\S]*)$/);
+    if (!tagMatch?.[1]) {
+      throw new EngineError("INVALID_INPUT", "Invalid FDX XML: malformed tag name");
+    }
+
+    const node: XmlNode = {
+      tag: tagMatch[1],
+      attrs: parseAttributes(tagMatch[2] ?? ""),
+      children: [],
+      textParts: [],
+    };
+
+    if (stack.length > 0) {
+      stack[stack.length - 1]!.children.push(node);
+    } else {
+      if (root !== null) {
+        throw new EngineError(
+          "INVALID_INPUT",
+          "Invalid FDX XML: multiple root elements",
+        );
+      }
+      root = node;
+    }
+
+    if (!selfClosing) {
+      stack.push(node);
+    }
   }
-  return unescapeXml(innerXml.replace(/<[^>]+>/g, "")).trim();
+
+  if (stack.length > 0) {
+    const unclosed = stack[stack.length - 1]!.tag;
+    throw new EngineError(
+      "INVALID_INPUT",
+      `Invalid FDX XML: truncated document with unclosed <${unclosed}> tag`,
+    );
+  }
+  if (!root) {
+    throw new EngineError("INVALID_INPUT", "Invalid FDX XML: missing root element");
+  }
+  return root;
 }
 
+function collectNodeText(node: XmlNode): string {
+  const parts: string[] = [];
+  const walk = (n: XmlNode): void => {
+    for (const t of n.textParts) parts.push(t);
+    for (const c of n.children) walk(c);
+  };
+  walk(node);
+  return parts.join("");
+}
+
+function extractParagraphText(paragraphNode: XmlNode): string {
+  const textRuns = paragraphNode.children.filter((c) => c.tag === "Text");
+  if (textRuns.length > 0) {
+    return textRuns.map((run) => collectNodeText(run)).join("");
+  }
+  return collectNodeText(paragraphNode).trim();
+}
+
+/**
+ * Matches marionette-production-os `apps/web/src/lib/adapters/fdx.ts` L99-116:
+ * preserves explicit `Number` attribute verbatim, derives Korean `S#` or zero-padded index.
+ */
 function deriveSceneNumber(
   rawNumber: string | undefined,
   heading: string,
   nextIndex: number,
 ): string {
-  if (rawNumber?.trim()) {
-    return normalizeSceneNumberToken(rawNumber, nextIndex);
+  const trimmedNumber = rawNumber?.trim();
+  if (trimmedNumber) {
+    return trimmedNumber;
   }
   const koreanMatch = heading.match(/S#\s*(\d+[A-Za-z]?)/i);
   if (koreanMatch?.[1]) {
-    return normalizeSceneNumberToken(koreanMatch[1], nextIndex);
+    const token = koreanMatch[1];
+    return /^\d+$/.test(token)
+      ? `S${token.padStart(3, "0")}`
+      : `S${token.toUpperCase()}`;
   }
   return `S${String(nextIndex).padStart(3, "0")}`;
 }
@@ -160,59 +308,53 @@ export function importFdx(xml: string): FdxDocument {
       "Invalid FDX XML: DOCTYPE and ENTITY declarations are forbidden",
     );
   }
-  if (!xml.includes("<FinalDraft") || !xml.includes("<Content")) {
+
+  const root = parseStrictXmlRoot(xml);
+  if (root.tag !== "FinalDraft") {
     throw new EngineError(
       "INVALID_INPUT",
-      "Invalid FDX XML: missing FinalDraft or Content root elements",
+      "Invalid FDX XML: root element must be <FinalDraft>",
     );
   }
 
   let extractedTitle = DEFAULT_TITLE;
-  const titlePageMatch = xml.match(
-    /<TitlePage\b[^>]*>([\s\S]*?)<\/TitlePage>/i,
-  );
-  if (titlePageMatch?.[1]) {
-    const titleParagraphRegex =
-      /<Paragraph\b([^>]*?)(?:\/>|>([\s\S]*?)<\/Paragraph>)/gi;
-    let tMatch: RegExpExecArray | null;
-    while ((tMatch = titleParagraphRegex.exec(titlePageMatch[1])) !== null) {
-      const attrs = parseAttributes(tMatch[1] ?? "");
-      if (attrs.Type === "Title") {
-        const candidate = extractParagraphText(tMatch[2] ?? "").trim();
-        if (candidate.length > 0) {
-          extractedTitle = candidate;
-          break;
+  const titlePage = root.children.find((c) => c.tag === "TitlePage");
+  if (titlePage) {
+    const titleContent = titlePage.children.find((c) => c.tag === "Content");
+    const titleParagraphs = titleContent?.children.filter(
+      (c) => c.tag === "Paragraph",
+    );
+    if (titleParagraphs) {
+      for (const para of titleParagraphs) {
+        if (para.attrs.Type?.trim() === "Title") {
+          const candidate = extractParagraphText(para).trim();
+          if (candidate.length > 0) {
+            extractedTitle = candidate;
+            break;
+          }
         }
       }
     }
   }
 
-  const bodySource = xml.replace(
-    /<TitlePage\b[^>]*>[\s\S]*?<\/TitlePage>/gi,
-    "",
-  );
-  const contentMatch = bodySource.match(
-    /<Content\b[^>]*>([\s\S]*?)<\/Content>/i,
-  );
-  if (!contentMatch?.[1]) {
-    throw new EngineError("INVALID_INPUT", "Invalid FDX XML: missing body Content");
+  const bodyContent = root.children.find((c) => c.tag === "Content");
+  if (!bodyContent) {
+    throw new EngineError(
+      "INVALID_INPUT",
+      "Invalid FDX XML: missing body <Content> element",
+    );
   }
-
-  const contentXml = contentMatch[1];
-  const paragraphRegex =
-    /<Paragraph\b([^>]*?)(?:\/>|>([\s\S]*?)<\/Paragraph>)/gi;
 
   const scenes: FdxScene[] = [];
   let currentScene: FdxScene | null = null;
   let parsedParagraphCount = 0;
 
-  let match: RegExpExecArray | null;
-  while ((match = paragraphRegex.exec(contentXml)) !== null) {
-    const attrs = parseAttributes(match[1] ?? "");
-    const type = attrs.Type?.trim();
+  for (const child of bodyContent.children) {
+    if (child.tag !== "Paragraph") continue;
+    const type = child.attrs.Type?.trim();
     if (!type) continue;
 
-    const text = extractParagraphText(match[2] ?? "");
+    const text = extractParagraphText(child);
 
     if (type === "Title") {
       if (extractedTitle === DEFAULT_TITLE && text.trim().length > 0) {
@@ -225,11 +367,11 @@ export function importFdx(xml: string): FdxDocument {
       parsedParagraphCount += 1;
       const heading = text.trim();
       const sceneNumber = deriveSceneNumber(
-        attrs.Number,
+        child.attrs.Number,
         heading,
         scenes.length + 1,
       );
-      const sceneId = attrs.SceneId?.trim();
+      const sceneId = child.attrs.SceneId?.trim();
       currentScene = {
         ...(sceneId ? { sceneId } : {}),
         sceneNumber,

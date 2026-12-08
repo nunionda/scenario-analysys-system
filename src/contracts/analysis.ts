@@ -1,9 +1,11 @@
 import { z } from "zod";
 import {
+  ENGINE_LIMITS,
   ProjectIdSchema,
   SceneIdSchema,
   ScriptSceneRecordSchema,
   Sha256HexSchema,
+  type ScriptVersionRecord,
 } from "./script.js";
 
 export const AnalysisProfileSchema = z.enum([
@@ -20,25 +22,56 @@ export const IdempotencyKeySchema = z
   .max(128, "Idempotency-Key must be <= 128 chars")
   .regex(/^[A-Za-z0-9:._-]+$/, "Invalid Idempotency-Key format");
 
+export const AnalysisJobIdSchema = z
+  .string()
+  .regex(/^ANL_[A-Z0-9_]{6,48}$/, "Invalid canonical analysis jobId");
+
+export const AnalysisOptionsSchema = z.object({
+  act1EndSceneId: SceneIdSchema.optional(),
+  act2EndSceneId: SceneIdSchema.optional(),
+  codaStartSceneId: SceneIdSchema.optional(),
+  includeFeasibilityDrafts: z.boolean().default(true),
+});
+
+export type AnalysisOptions = z.infer<typeof AnalysisOptionsSchema>;
+
+/**
+ * Minimal BFF-to-Engine analysis request DTO.
+ * Production OS BFF maps `ScriptVersionRecord.id` -> `scriptVersionId` via `mapScriptVersionToAnalysisRequest`.
+ */
 export const CreateAnalysisRequestSchema = z.object({
   projectId: ProjectIdSchema,
   scriptVersionId: z.string().trim().min(1).max(80),
   versionNumber: z.number().int().positive(),
-  title: z.string().trim().min(1).max(200),
+  title: z.string().trim().min(1).max(500),
   contentHash: Sha256HexSchema,
   profile: AnalysisProfileSchema.default("kr_feature"),
-  scenes: z.array(ScriptSceneRecordSchema).min(1).max(500),
-  options: z
-    .object({
-      act1EndSceneId: SceneIdSchema.optional(),
-      act2EndSceneId: SceneIdSchema.optional(),
-      codaStartSceneId: SceneIdSchema.optional(),
-      includeFeasibilityDrafts: z.boolean().default(true),
-    })
-    .optional(),
+  scenes: z.array(ScriptSceneRecordSchema).min(1).max(ENGINE_LIMITS.MAX_SCENES),
+  options: AnalysisOptionsSchema.optional(),
 });
 
 export type CreateAnalysisRequest = z.infer<typeof CreateAnalysisRequestSchema>;
+
+/**
+ * Explicit BFF adapter mapper converting a full Production OS `ScriptVersionRecord`
+ * into the minimal `CreateAnalysisRequest` DTO without dropping OS metadata in-place.
+ */
+export function mapScriptVersionToAnalysisRequest(
+  version: ScriptVersionRecord,
+  profile: AnalysisProfile = "kr_feature",
+  options?: Partial<AnalysisOptions>,
+): CreateAnalysisRequest {
+  return CreateAnalysisRequestSchema.parse({
+    projectId: version.projectId,
+    scriptVersionId: version.id,
+    versionNumber: version.versionNumber,
+    title: version.title,
+    contentHash: version.contentHash,
+    profile,
+    scenes: version.scenes,
+    ...(options ? { options } : {}),
+  });
+}
 
 export const AdvisoryProvenanceSchema = z.object({
   advisoryOnly: z.literal(true),
@@ -49,6 +82,15 @@ export const AdvisoryProvenanceSchema = z.object({
 });
 
 export type AdvisoryProvenance = z.infer<typeof AdvisoryProvenanceSchema>;
+
+export const MethodologyMetadataSchema = z.object({
+  evidenceStatus: z.literal("가정/추정"),
+  referenceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  ruleVersion: z.string().min(1),
+  source: z.string().min(1),
+});
+
+export type MethodologyMetadata = z.infer<typeof MethodologyMetadataSchema>;
 
 export const TurningPointSchema = z.object({
   sceneId: SceneIdSchema,
@@ -151,6 +193,7 @@ export const MarketAnalysisSchema = z.object({
     currency: z.enum(["KRW", "USD"]),
     note: z.string(),
   }),
+  methodology: MethodologyMetadataSchema,
 });
 
 export type MarketAnalysis = z.infer<typeof MarketAnalysisSchema>;
@@ -189,6 +232,7 @@ export const FeasibilityAnalysisSchema = z.object({
       cues: z.array(z.string()),
     }),
   ),
+  methodology: MethodologyMetadataSchema,
 });
 
 export type FeasibilityAnalysis = z.infer<typeof FeasibilityAnalysisSchema>;
@@ -207,7 +251,7 @@ export const ScriptAnalysisReportSchema = z.object({
   }),
   creative: CreativeAnalysisSchema,
   market: MarketAnalysisSchema,
-  feasibility: FeasibilityAnalysisSchema,
+  feasibility: FeasibilityAnalysisSchema.nullable(),
 });
 
 export type ScriptAnalysisReport = z.infer<typeof ScriptAnalysisReportSchema>;
@@ -226,7 +270,9 @@ export const ApiErrorBodySchema = z.object({
   error: z.object({
     code: z.enum([
       "INVALID_INPUT",
+      "UNAUTHORIZED",
       "UNSUPPORTED_FORMAT",
+      "UNSUPPORTED_MEDIA_TYPE",
       "PAYLOAD_TOO_LARGE",
       "NOT_FOUND",
       "IDEMPOTENCY_CONFLICT",
@@ -241,11 +287,18 @@ export const ApiErrorBodySchema = z.object({
 
 export type ApiErrorBody = z.infer<typeof ApiErrorBodySchema>;
 
+/**
+ * Unified top-level job response DTO:
+ * Both `advisoryOnly: true` and `requiresHumanReview: true` are guaranteed at top-level
+ * and mirrored inside `report.provenance` when `status === "succeeded"`.
+ */
 export const AnalysisJobResponseSchema = z.object({
-  jobId: z.string().regex(/^ANL_[A-Z0-9_]{6,48}$/),
+  jobId: AnalysisJobIdSchema,
+  projectId: ProjectIdSchema,
   idempotencyKey: IdempotencyKeySchema,
   status: AnalysisJobStatusSchema,
   advisoryOnly: z.literal(true),
+  requiresHumanReview: z.literal(true),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
   report: ScriptAnalysisReportSchema.nullable(),

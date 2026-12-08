@@ -242,8 +242,16 @@ export function predictMarket(
       estimatedProductionBudgetMax: budgetMax ?? 0,
       currency: isKoreaDefault ? "KRW" : "USD",
       note: isKoreaDefault
-        ? "참고용(Advisory) 한국 상업/독립 장편영화 제작 규모 구간 추정치 — KOFIC/프로듀서 정본 예산이 아닙니다."
-        : "Advisory global production scale reference band — not an approved production budget.",
+        ? "[가정/추정] 참고용(Advisory) 한국 상업/독립 장편영화 제작 규모 구간 추정치 — KOFIC/프로듀서 정본 예산이 아닙니다."
+        : "[가정/추정] Advisory global production scale reference band — not an approved production budget.",
+    },
+    methodology: {
+      evidenceStatus: "가정/추정",
+      referenceDate: "2026-12-08",
+      ruleVersion: "market-heuristic-v1.0",
+      source: isKoreaDefault
+        ? "내부 결정론 휴리스틱 (KMRB/MPAA 대사·폭력 시그널 임곗값 + 한국 실사 장편 규모 구간 가정치; 사내 회계/법무 기준 아님)"
+        : "Internal deterministic heuristic (KMRB/MPAA rating thresholds + global feature scale assumptions; not an approved studio budget policy)",
     },
   };
 }

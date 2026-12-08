@@ -44,7 +44,9 @@ flowchart LR
 - **기본 프로필 (`kr_feature`)**: 한국 실사 장편영화 기준 — **KMRB(영상물등급위원회)** 등급 신호 및 **KOFIC(KRW)** 시장/제작 타당성 지표 우선.
 - **글로벌 옵션 (`global_hollywood`)**: **MPAA** 등급 신호 및 **USD** 보조 지표 활성화.
 
-## 3. 보안·권리·표기 가드레일
+## 3. 보안·신뢰 경계·표기 가드레일
 
+- **내부 전용 네트워크 경계**: 기본 바인딩은 `127.0.0.1`(loopback)이며, 비-loopback 바인딩 시 `SCENARIO_ENGINE_SERVICE_TOKEN` 없이 기동을 차단한다. 모든 잡과 멱등 키는 `projectId` 단위로 격리한다.
+- **최소 DTO 매핑**: Production OS BFF는 전체 `ScriptVersionRecord`를 `mapScriptVersionToAnalysisRequest`로 변환해 최소 분석 DTO(`CreateAnalysisRequest`)만 전달한다.
 - 미공개 시나리오 원문 및 대사 텍스트는 에러 로그·응답 메타에 노출하지 않는다(`projectId`, `scriptVersionId`, `sourceSha256`, 에러 코드만 기록).
 - `MASTER_CONTEXT.md` v4.1의 대외 표기 금지어 및 법무 가드레일(개인정보보호법 제23조, 부정경쟁방지법 인격표지권, AI 기본법 고지)을 준수한다.

@@ -9,6 +9,7 @@ import { EngineError } from "../contracts/errors.js";
 
 interface JobRow {
   job_id: string;
+  project_id: string;
   idempotency_key: string;
   request_hash: string;
   status: string;
@@ -18,11 +19,15 @@ interface JobRow {
 }
 
 export interface AnalysisJobStore {
-  findByIdempotencyKey(
+  findByProjectIdempotencyKey(
+    projectId: string,
     idempotencyKey: string,
     requestHash: string,
   ): AnalysisJobResponse | null;
-  findByJobId(jobId: string): AnalysisJobResponse | null;
+  findByProjectAndJobId(
+    projectId: string,
+    jobId: string,
+  ): AnalysisJobResponse | null;
   saveCompletedJob(
     job: AnalysisJobResponse,
     requestHash: string,
@@ -46,41 +51,61 @@ export function createSqliteJobStore(dbPath?: string): AnalysisJobStore {
   }
 
   const db = new DatabaseSync(resolvedPath);
-  db.exec("PRAGMA busy_timeout = 5000;");
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS analysis_jobs (
-      job_id TEXT PRIMARY KEY,
-      idempotency_key TEXT UNIQUE NOT NULL,
-      request_hash TEXT NOT NULL,
-      status TEXT NOT NULL,
-      response_json TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    ) STRICT;
-  `);
+  let selectByProjectKey: ReturnType<DatabaseSync["prepare"]>;
+  let selectByProjectJobId: ReturnType<DatabaseSync["prepare"]>;
+  let insertJob: ReturnType<DatabaseSync["prepare"]>;
 
-  const selectByKey = db.prepare(
-    "SELECT * FROM analysis_jobs WHERE idempotency_key = ?",
-  );
-  const selectById = db.prepare(
-    "SELECT * FROM analysis_jobs WHERE job_id = ?",
-  );
-  const insertJob = db.prepare(`
-    INSERT INTO analysis_jobs (
-      job_id, idempotency_key, request_hash, status, response_json, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-  `);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS analysis_jobs (
+        job_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        status TEXT NOT NULL,
+        response_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (project_id, idempotency_key)
+      ) STRICT;
+    `);
+
+    selectByProjectKey = db.prepare(
+      "SELECT * FROM analysis_jobs WHERE project_id = ? AND idempotency_key = ?",
+    );
+    selectByProjectJobId = db.prepare(
+      "SELECT * FROM analysis_jobs WHERE project_id = ? AND job_id = ?",
+    );
+    insertJob = db.prepare(`
+      INSERT INTO analysis_jobs (
+        job_id, project_id, idempotency_key, request_hash, status, response_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+  } catch (error) {
+    try {
+      db.close();
+    } catch {
+      // ignore close error during failed init
+    }
+    throw error;
+  }
+
+  let closed = false;
 
   function decodeRow(row: JobRow): AnalysisJobResponse {
     return AnalysisJobResponseSchema.parse(JSON.parse(row.response_json));
   }
 
   return {
-    findByIdempotencyKey(
+    findByProjectIdempotencyKey(
+      projectId: string,
       idempotencyKey: string,
       requestHash: string,
     ): AnalysisJobResponse | null {
-      const row = selectByKey.get(idempotencyKey) as JobRow | undefined;
+      const row = selectByProjectKey.get(projectId, idempotencyKey) as
+        | JobRow
+        | undefined;
       if (!row) return null;
       if (row.request_hash !== requestHash) {
         throw new EngineError(
@@ -91,8 +116,13 @@ export function createSqliteJobStore(dbPath?: string): AnalysisJobStore {
       return decodeRow(row);
     },
 
-    findByJobId(jobId: string): AnalysisJobResponse | null {
-      const row = selectById.get(jobId) as JobRow | undefined;
+    findByProjectAndJobId(
+      projectId: string,
+      jobId: string,
+    ): AnalysisJobResponse | null {
+      const row = selectByProjectJobId.get(projectId, jobId) as
+        | JobRow
+        | undefined;
       if (!row) return null;
       return decodeRow(row);
     },
@@ -102,11 +132,14 @@ export function createSqliteJobStore(dbPath?: string): AnalysisJobStore {
       requestHash: string,
     ): AnalysisJobResponse {
       const validated = AnalysisJobResponseSchema.parse(job);
+      let inTransaction = false;
       db.exec("BEGIN IMMEDIATE");
+      inTransaction = true;
       try {
-        const existing = selectByKey.get(validated.idempotencyKey) as
-          | JobRow
-          | undefined;
+        const existing = selectByProjectKey.get(
+          validated.projectId,
+          validated.idempotencyKey,
+        ) as JobRow | undefined;
         if (existing) {
           if (existing.request_hash !== requestHash) {
             throw new EngineError(
@@ -114,12 +147,16 @@ export function createSqliteJobStore(dbPath?: string): AnalysisJobStore {
               "Idempotency-Key was already used with a different request payload",
             );
           }
+          // Decode BEFORE committing so any decode failure cleanly rolls back while inTransaction is true
+          const decoded = decodeRow(existing);
           db.exec("COMMIT");
-          return decodeRow(existing);
+          inTransaction = false;
+          return decoded;
         }
 
         insertJob.run(
           validated.jobId,
+          validated.projectId,
           validated.idempotencyKey,
           requestHash,
           validated.status,
@@ -128,15 +165,25 @@ export function createSqliteJobStore(dbPath?: string): AnalysisJobStore {
           validated.updatedAt,
         );
         db.exec("COMMIT");
+        inTransaction = false;
         return validated;
       } catch (error) {
-        db.exec("ROLLBACK");
+        if (inTransaction) {
+          try {
+            db.exec("ROLLBACK");
+          } catch {
+            // preserve original error
+          }
+        }
         throw error;
       }
     },
 
     close(): void {
-      db.close();
+      if (!closed) {
+        closed = true;
+        db.close();
+      }
     },
   };
 }

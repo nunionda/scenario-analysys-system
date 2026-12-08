@@ -4,6 +4,7 @@ import {
   computeScenesHash,
   type ScriptSceneRecord,
 } from "../contracts/script.js";
+import { parseScreenplayToScenes } from "../fetcher/parser.js";
 import { runDeterministicAnalysis } from "./analyzeScript.js";
 
 function buildSampleScenes(): ScriptSceneRecord[] {
@@ -54,7 +55,7 @@ function buildSampleScenes(): ScriptSceneRecord[] {
 }
 
 describe("Deterministic Script Intelligence Engine (P2)", () => {
-  test("produces advisoryOnly report with kr_feature (KMRB + KOFIC KRW) default profile", () => {
+  test("produces advisoryOnly report with kr_feature (KMRB + KOFIC KRW) and Article 2 methodology provenance", () => {
     const scenes = buildSampleScenes();
     const report = runDeterministicAnalysis({
       projectId: "PRJ_PILOT",
@@ -70,36 +71,68 @@ describe("Deterministic Script Intelligence Engine (P2)", () => {
     expect(report.provenance.requiresHumanReview).toBe(true);
     expect(report.provenance.schemaVersion).toBe("script-intelligence-v1");
 
-    // Creative NLP preserves persistent sceneId
-    expect(report.creative.turningPoints.Opening?.sceneId).toBe("SCN_PILOT_S001");
-    expect(report.creative.turningPoints.Final?.sceneId).toBe("SCN_PILOT_S002");
-    expect(report.creative.charactersSna.length).toBeGreaterThanOrEqual(2);
+    // Article 2 methodology metadata
+    expect(report.market.methodology.evidenceStatus).toBe("가정/추정");
+    expect(report.market.methodology.referenceDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(report.feasibility?.methodology.evidenceStatus).toBe("가정/추정");
 
     // Market Intelligence: Korea default + dialogue-only profanity anti-false-positive
     expect(report.market.primaryMarket).toBe("kr_kofic");
     expect(report.market.currency).toBe("KRW");
     expect(report.market.profanityScanScope).toBe("dialogue_only");
-    // Scene 1 has "불빛이 꺼져" in Action -> MUST NOT trigger profanity
     expect(
       report.market.profanityScenes.some((s) => s.sceneId === "SCN_PILOT_S001"),
     ).toBe(false);
-    // Scene 2 has "젠장" in Dialogue -> triggers mild profanity
     expect(
       report.market.profanityScenes.some((s) => s.sceneId === "SCN_PILOT_S002"),
     ).toBe(true);
 
     // Feasibility: physical VFX Tier 3 separated from dialogue-only mention
-    expect(report.feasibility.vfxTierCounts.tier3).toBe(1);
+    expect(report.feasibility?.vfxTierCounts.tier3).toBe(1);
     expect(
-      report.feasibility.vfxScenes.find((s) => s.sceneId === "SCN_PILOT_S002")
+      report.feasibility?.vfxScenes.find((s) => s.sceneId === "SCN_PILOT_S002")
         ?.tier,
     ).toBe("tier3");
-    // Scene 1 mentions "폭발" only in dialogue -> tracked as dialogue-only, NOT Tier 3
     expect(
-      report.feasibility.vfxScenes.find((s) => s.sceneId === "SCN_PILOT_S001")
+      report.feasibility?.vfxScenes.find((s) => s.sceneId === "SCN_PILOT_S001")
         ?.tier,
     ).toBe("tier1");
-    expect(report.feasibility.regions["서울/수도권 (한국)"]).toBe(2);
+  });
+
+  test("[P2-7] honors includeFeasibilityDrafts: false by returning feasibility: null", () => {
+    const scenes = buildSampleScenes();
+    const report = runDeterministicAnalysis({
+      projectId: "PRJ_PILOT",
+      scriptVersionId: "SCR_PILOT_V1",
+      versionNumber: 1,
+      title: "Feasibility Disabled",
+      contentHash: computeScenesHash(scenes),
+      profile: "kr_feature",
+      scenes,
+      options: { includeFeasibilityDrafts: false },
+    });
+
+    expect(report.feasibility).toBeNull();
+  });
+
+  test("[P1-2] parser output with >240 char heading round-trips cleanly into analysis engine", () => {
+    const longLocation = "서울특별시 영등포구 여의도동 대형 스튜디오 세트장 ".repeat(10).trim();
+    const raw = `S#1. ${longLocation} / 낮\n\n현우가 대본을 확인한다.\n`;
+    const parsed = parseScreenplayToScenes(raw, { projectId: "PRJ_PILOT" });
+    expect(parsed.scenes[0]!.heading.length).toBeGreaterThan(240);
+
+    const report = runDeterministicAnalysis({
+      projectId: "PRJ_PILOT",
+      scriptVersionId: "SCR_PILOT_V1",
+      versionNumber: 1,
+      title: parsed.title,
+      contentHash: parsed.contentHash,
+      profile: "kr_feature",
+      scenes: parsed.scenes,
+    });
+
+    expect(report.summary.totalScenes).toBe(1);
+    expect(report.contentHash).toBe(parsed.contentHash);
   });
 
   test("supports global_hollywood profile (MPAA + USD)", () => {

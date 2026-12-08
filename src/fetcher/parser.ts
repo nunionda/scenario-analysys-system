@@ -2,6 +2,7 @@ import { EngineError } from "../contracts/errors.js";
 import {
   computeBytesSha256,
   computeScenesHash,
+  ENGINE_LIMITS,
   normalizeSceneNumberToken,
   normalizeScenesWithPersistentIds,
   parseHeadingLocationAndTime,
@@ -29,6 +30,7 @@ export interface ScriptElement {
     setting?: string;
     location?: string;
     time?: string;
+    sceneNumber?: string;
   };
 }
 
@@ -49,14 +51,18 @@ export interface ParseScreenplayOptions {
   existingScenes?: readonly ExistingSceneRef[];
 }
 
-const MAX_LINE_LENGTH = 8192;
-
-const HEADING_SCENE_RE = /^\s*#{1,4}\s*S#\s*(\d+[A-Za-z]?)\.?\s+(.+)$/u;
-const INDENT_SCENE_RE = /^\s*(?:\*\*)?S#\s*(\d+[A-Za-z]?)\.?\s+(.+?)(?:\*\*)?\s*$/u;
+// Supports both `S#12A. 방` (with space) and `S#12A.방` (no space after dot)
+const HEADING_SCENE_RE = /^\s*#{1,4}\s*S#\s*(\d+[A-Za-z]?)(?:\.\s*|\s+)(.+)$/u;
+const INDENT_SCENE_RE =
+  /^\s*(?:\*\*)?S#\s*(\d+[A-Za-z]?)(?:\.\s*|\s+)(.+?)(?:\*\*)?\s*$/u;
 const FOUNTAIN_SCENE_RE =
   /^\s*(INT\.\/EXT\.|EXT\.\/INT\.|INT\.|EXT\.|I\/E\.?|EST\.)\s+(.+)$/i;
+const FORCED_FOUNTAIN_SCENE_RE = /^\s*\.([^.\s].*)$/u;
+const FORCED_FOUNTAIN_SPEAKER_RE = /^\s*@(\S.*)$/u;
+const FOUNTAIN_SCENE_NUM_SUFFIX_RE = /\s*#([0-9A-Za-z.-]+)#\s*$/u;
 
-const INDENT_SPEAKER_RE = /^\s{14,}([^\s([#>*\-][^(]{0,60}?)(?:\s*\([^)]{0,40}\))?\s*$/u;
+const INDENT_SPEAKER_RE =
+  /^\s{14,}([^\s([#>*\-][^(]{0,60}?)(?:\s*\([^)]{0,40}\))?\s*$/u;
 const INDENT_PAREN_RE = /^\s{10,}\(([^)]{1,120})\)\s*$/u;
 const INDENT_DLG_RE = /^\s{4,13}(\S.*)$/u;
 
@@ -71,12 +77,37 @@ const FOUNTAIN_TRANSITION_RE =
   /^\s*(?:FADE IN:|FADE OUT\.?|FADE TO BLACK\.?|CUT TO:|SMASH CUT TO:|DISSOLVE TO:|MATCH CUT TO:|INTERCUT.*|THE END\.?)\s*$/;
 const FOUNTAIN_PAREN_RE = /^\s*\(([^)]{1,160})\)\s*$/u;
 
+function assertLineLengthLimits(lines: readonly string[]): void {
+  for (let i = 0; i < lines.length; i += 1) {
+    if ((lines[i]?.length ?? 0) > ENGINE_LIMITS.MAX_LINE_LENGTH) {
+      throw new EngineError(
+        "INVALID_INPUT",
+        `Screenplay line ${i + 1} exceeds maximum supported length (${ENGINE_LIMITS.MAX_LINE_LENGTH} chars)`,
+      );
+    }
+  }
+}
+
+function stripFountainSceneNumber(rawHeading: string): {
+  heading: string;
+  sceneNumber?: string;
+} {
+  const m = FOUNTAIN_SCENE_NUM_SUFFIX_RE.exec(rawHeading);
+  if (m?.[1] && m.index !== undefined) {
+    return {
+      heading: rawHeading.slice(0, m.index).trim(),
+      sceneNumber: m[1].trim(),
+    };
+  }
+  return { heading: rawHeading.trim() };
+}
+
 function isAsciiUppercaseSpeaker(line: string): boolean {
   const s = line.trim();
   if (!s || s.length > 42) return false;
   if (FOUNTAIN_TRANSITION_RE.test(s) || FOUNTAIN_SCENE_RE.test(s)) return false;
   if (s.startsWith("(") || s.startsWith("[") || s.startsWith(">")) return false;
-  if (/[가-힣]/.test(s)) return false; // Hangul has no case; never treat as Fountain uppercase speaker
+  if (/[가-힣]/.test(s)) return false;
   const core = s.replace(/\s*\([^)]{0,40}\)\s*$/, "").trim();
   if (!core || core.endsWith(":")) return false;
   if (core.endsWith(".") && core.split(/\s+/).length > 3) return false;
@@ -86,44 +117,61 @@ function isAsciiUppercaseSpeaker(line: string): boolean {
 }
 
 /**
- * Backward-compatible Fountain parser with Hangul-safe speaker detection.
+ * Backward-compatible Fountain parser with Hangul-safe speaker detection,
+ * forced scene headings (`.HEADING`), forced speakers (`@Speaker`), `#12A#` scene numbers,
+ * and explicit line-length validation.
  */
 export function parseFountain(script: string): ScriptElement[] {
   const lines = script.split(/\r?\n/);
+  assertLineLengthLimits(lines);
   const elements: ScriptElement[] = [];
 
   let currentCharacter = "";
 
   for (const rawLine of lines) {
-    const line = rawLine.slice(0, MAX_LINE_LENGTH).trim();
+    const line = rawLine.trim();
 
     if (line === "") {
       currentCharacter = "";
       continue;
     }
 
-    if (line.match(/^(INT|EXT|EST|I\/E)[. ]/i) || line.startsWith(".")) {
-      const text = line.startsWith(".") ? line.substring(1).trim() : line;
+    const forcedHeading = FORCED_FOUNTAIN_SCENE_RE.exec(line);
+    if (FOUNTAIN_SCENE_RE.test(line) || forcedHeading?.[1]) {
+      const rawText = forcedHeading?.[1] ? forcedHeading[1].trim() : line;
+      const { heading: text, sceneNumber } = stripFountainSceneNumber(rawText);
       let setting = "";
       let location = "";
       let time = "";
 
       const match = text.match(
-        /^(INT\.|EXT\.|INT|EXT|EST|I\/E)\s+(.*?)(?:\s*-\s*(.*))?$/i,
+        /^(INT\.\/EXT\.|EXT\.\/INT\.|INT\.|EXT\.|INT|EXT|EST\.?|I\/E\.?)\s+(.*?)(?:\s*[-–]\s*(.*))?$/i,
       );
       if (match) {
         setting = match[1]?.trim() ?? "";
         location = match[2]?.trim() ?? "";
         time = match[3]?.trim() ?? "";
+      } else {
+        const parsed = parseHeadingLocationAndTime(text);
+        location = parsed.location;
+        time = parsed.timeOfDay;
       }
 
       elements.push({
         type: "scene_heading",
         text,
-        metadata: { setting, location, time },
+        metadata: {
+          setting,
+          location,
+          time,
+          ...(sceneNumber ? { sceneNumber } : {}),
+        },
       });
       currentCharacter = "";
-    } else if (FOUNTAIN_TRANSITION_RE.test(line) || (isAsciiUppercaseSpeaker(line.replace(/TO:$/, "")) && line.endsWith("TO:"))) {
+    } else if (
+      FOUNTAIN_TRANSITION_RE.test(line) ||
+      (isAsciiUppercaseSpeaker(line.replace(/TO:$/, "")) && line.endsWith("TO:"))
+    ) {
       elements.push({ type: "transition", text: line });
       currentCharacter = "";
     } else if (
@@ -132,6 +180,10 @@ export function parseFountain(script: string): ScriptElement[] {
       currentCharacter !== ""
     ) {
       elements.push({ type: "parenthetical", text: line });
+    } else if (FORCED_FOUNTAIN_SPEAKER_RE.test(line)) {
+      const speaker = line.replace(/^@/, "").trim();
+      elements.push({ type: "character", text: speaker });
+      currentCharacter = speaker;
     } else if (isAsciiUppercaseSpeaker(line)) {
       elements.push({ type: "character", text: line });
       currentCharacter = line;
@@ -152,15 +204,17 @@ export function detectScreenplayFormat(
     return "fdx";
   }
   const lines = text.split(/\r?\n/);
+  assertLineLengthLimits(lines);
+
   let headingCount = 0;
   let indentCount = 0;
   let fountainCount = 0;
 
-  for (const raw of lines) {
-    const line = raw.slice(0, MAX_LINE_LENGTH);
+  for (const line of lines) {
     if (HEADING_SCENE_RE.test(line)) headingCount += 1;
     else if (INDENT_SCENE_RE.test(line)) indentCount += 1;
-    else if (FOUNTAIN_SCENE_RE.test(line)) fountainCount += 1;
+    else if (FOUNTAIN_SCENE_RE.test(line) || FORCED_FOUNTAIN_SCENE_RE.test(line))
+      fountainCount += 1;
   }
 
   if (headingCount > 0) return "chungmuro_heading";
@@ -212,6 +266,7 @@ function extractDramatisPersonae(headerLines: readonly string[]): string[] {
 
 function cleanSpeakerName(raw: string): string {
   return raw
+    .replace(/^@/, "")
     .replace(/\s*\([^)]*\)/g, "")
     .replace(/\*+/g, "")
     .trim();
@@ -225,8 +280,7 @@ function parseChungmuroBodyBlocks(
   let activeSpeaker = false;
   let boldSpeakerPending = false;
 
-  for (const raw of lines) {
-    const ln = raw.slice(0, MAX_LINE_LENGTH);
+  for (const ln of lines) {
     const s = ln.trim();
     if (!s) {
       activeSpeaker = false;
@@ -299,7 +353,10 @@ function parseChungmuroBodyBlocks(
       (INDENT_PAREN_RE.test(ln) ||
         (boldSpeakerPending && FOUNTAIN_PAREN_RE.test(s)))
     ) {
-      blocks.push({ type: "Parenthetical", text: s.replace(/^\(|\)$/g, "").trim() });
+      blocks.push({
+        type: "Parenthetical",
+        text: s.replace(/^\(|\)$/g, "").trim(),
+      });
       continue;
     }
 
@@ -329,8 +386,7 @@ function parseFountainBodyBlocks(
   let activeSpeaker = false;
   let prevBlank = true;
 
-  for (const raw of lines) {
-    const ln = raw.slice(0, MAX_LINE_LENGTH);
+  for (const ln of lines) {
     const s = ln.trim();
     if (!s) {
       activeSpeaker = false;
@@ -346,8 +402,13 @@ function parseFountainBodyBlocks(
       continue;
     }
 
-    if (!activeSpeaker && prevBlank && isAsciiUppercaseSpeaker(ln)) {
-      const sp = cleanSpeakerName(s);
+    const forcedSp = FORCED_FOUNTAIN_SPEAKER_RE.exec(ln);
+    if (
+      !activeSpeaker &&
+      prevBlank &&
+      (forcedSp?.[1] || isAsciiUppercaseSpeaker(ln))
+    ) {
+      const sp = cleanSpeakerName(forcedSp?.[1] ?? s);
       if (sp) {
         blocks.push({ type: "Character", text: sp });
         activeSpeaker = true;
@@ -357,7 +418,10 @@ function parseFountainBodyBlocks(
     }
 
     if (activeSpeaker && FOUNTAIN_PAREN_RE.test(s)) {
-      blocks.push({ type: "Parenthetical", text: s.replace(/^\(|\)$/g, "").trim() });
+      blocks.push({
+        type: "Parenthetical",
+        text: s.replace(/^\(|\)$/g, "").trim(),
+      });
       prevBlank = false;
       continue;
     }
@@ -423,6 +487,8 @@ export function parseScreenplayToScenes(
   }
 
   const lines = text.split(/\r?\n/);
+  assertLineLengthLimits(lines);
+
   const headerLines: string[] = [];
   const rawScenes: Array<{
     sceneNumber: string;
@@ -434,8 +500,7 @@ export function parseScreenplayToScenes(
     null;
   let fountainSeq = 0;
 
-  for (const raw of lines) {
-    const ln = raw.slice(0, MAX_LINE_LENGTH);
+  for (const ln of lines) {
     if (detected === "chungmuro_heading") {
       const m = HEADING_SCENE_RE.exec(ln) ?? INDENT_SCENE_RE.exec(ln);
       if (m?.[1] && m[2]) {
@@ -460,12 +525,31 @@ export function parseScreenplayToScenes(
       }
     } else {
       const m = FOUNTAIN_SCENE_RE.exec(ln);
+      const forced = FORCED_FOUNTAIN_SCENE_RE.exec(ln);
       if (m?.[1] && m[2]) {
         if (current) rawScenes.push(current);
         fountainSeq += 1;
+        const { heading: strippedRest, sceneNumber: explicitNum } =
+          stripFountainSceneNumber(m[2]);
         current = {
-          sceneNumber: `S${String(fountainSeq).padStart(3, "0")}`,
-          heading: `${m[1].toUpperCase()} ${m[2].trim()}`,
+          sceneNumber: explicitNum
+            ? normalizeSceneNumberToken(explicitNum, fountainSeq)
+            : `S${String(fountainSeq).padStart(3, "0")}`,
+          heading: `${m[1].toUpperCase()} ${strippedRest}`,
+          lines: [],
+        };
+        continue;
+      }
+      if (forced?.[1]) {
+        if (current) rawScenes.push(current);
+        fountainSeq += 1;
+        const { heading: strippedHeading, sceneNumber: explicitNum } =
+          stripFountainSceneNumber(forced[1]);
+        current = {
+          sceneNumber: explicitNum
+            ? normalizeSceneNumberToken(explicitNum, fountainSeq)
+            : `S${String(fountainSeq).padStart(3, "0")}`,
+          heading: strippedHeading,
           lines: [],
         };
         continue;

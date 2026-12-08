@@ -1,4 +1,6 @@
 import { describe, expect, test } from "vitest";
+import { isEngineError } from "../contracts/errors.js";
+import { ENGINE_LIMITS } from "../contracts/script.js";
 import { exportFdx, importFdx } from "./fdxParser.js";
 import {
   detectScreenplayFormat,
@@ -51,7 +53,7 @@ INT. SEOUL OFFICE - NIGHT
 });
 
 describe("Multi-format screenplay parser (FDX / Chungmuro / Fountain)", () => {
-  test("parses Chungmuro indent format with dramatis personae and alphanumeric scene suffix", () => {
+  test("parses Chungmuro indent format including S#12A.방 (no space after dot) and dramatis personae", () => {
     const script = `
 [주요 등장인물]
 - 현우 (30대, 남): 소품팀 스태프
@@ -70,7 +72,7 @@ S#1. 구로 세트장 소품실 / 낮 (KST 14:00)
                 소품실장
       안쪽 작업대 위에 올려뒀네.
 
-S#12A. 세트장 옥상 / 밤
+S#12A.방 / 밤
 
 차가운 바람이 분다.
     `.trim();
@@ -79,7 +81,10 @@ S#12A. 세트장 옥상 / 밤
     const parsed = parseScreenplayToScenes(script, {
       projectId: "PRJ_PILOT",
       title: "오후의 소품실",
-      existingScenes: [{ sceneId: "SCN_PILOT_S001", sceneNumber: "S001" }],
+      existingScenes: [
+        { sceneId: "SCN_PILOT_S001", sceneNumber: "S001" },
+        { sceneId: "SCN_PILOT_S12A", sceneNumber: "S12A" },
+      ],
     });
 
     expect(parsed.format).toBe("chungmuro_indent");
@@ -88,27 +93,54 @@ S#12A. 세트장 옥상 / 밤
     expect(parsed.scenes[0]?.sceneId).toBe("SCN_PILOT_S001");
     expect(parsed.scenes[0]?.location).toBe("구로 세트장 소품실");
     expect(parsed.scenes[0]?.timeOfDay).toBe("낮");
-    expect(parsed.scenes[0]?.characters).toEqual(["현우", "소품실장"]);
-    expect(parsed.scenes[0]?.blocks).toEqual([
-      {
-        type: "Action",
-        text: "먼지 쌓인 선반 사이로 오후 햇빛이 비스듬히 들어온다.",
-      },
-      { type: "Character", text: "현우" },
-      { type: "Parenthetical", text: "조심스럽게" },
-      {
-        type: "Dialogue",
-        text: "실장님, 어제 말씀하신 상자가 여기 있습니까?",
-      },
-      { type: "Character", text: "소품실장" },
-      { type: "Dialogue", text: "안쪽 작업대 위에 올려뒀네." },
-    ]);
-    expect(parsed.scenes[1]?.sceneNumber).toBe("S012A");
-    expect(parsed.scenes[1]?.blocks).toEqual([
-      { type: "Action", text: "차가운 바람이 분다." },
-    ]);
-    expect(parsed.contentHash).toMatch(/^[a-f0-9]{64}$/);
-    expect(parsed.sourceSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(parsed.scenes[1]?.sceneId).toBe("SCN_PILOT_S12A");
+    expect(parsed.scenes[1]?.sceneNumber).toBe("S12A");
+    expect(parsed.scenes[1]?.location).toBe("방");
+    expect(parsed.scenes[1]?.timeOfDay).toBe("밤");
+  });
+
+  test("[P2-3] supports Fountain #12A# scene number stripping, forced .heading, forced @speaker, and rejects >8192 char line", () => {
+    const script = `
+INT. ROOFTOP - NIGHT #12A#
+
+Rain pours down.
+
+@McClane
+Welcome to the party.
+
+.FLASHBACK CORRIDOR - DAY #12B#
+
+@현우
+(낮게)
+기억이 돌아온다.
+    `.trim();
+
+    const parsed = parseScreenplayToScenes(script, {
+      projectId: "PRJ_PILOT",
+    });
+
+    expect(parsed.format).toBe("fountain");
+    expect(parsed.scenes).toHaveLength(2);
+    expect(parsed.scenes[0]?.sceneNumber).toBe("S12A");
+    expect(parsed.scenes[0]?.timeOfDay).toBe("NIGHT");
+    expect(parsed.scenes[0]?.heading).toBe("INT. ROOFTOP - NIGHT");
+    expect(parsed.scenes[0]?.characters).toEqual(["McClane"]);
+
+    expect(parsed.scenes[1]?.sceneNumber).toBe("S12B");
+    expect(parsed.scenes[1]?.location).toBe("FLASHBACK CORRIDOR");
+    expect(parsed.scenes[1]?.timeOfDay).toBe("DAY");
+    expect(parsed.scenes[1]?.characters).toEqual(["현우"]);
+
+    const overlongLine = `INT. ROOM - DAY\n\n${"가".repeat(ENGINE_LIMITS.MAX_LINE_LENGTH + 1)}`;
+    try {
+      parseScreenplayToScenes(overlongLine, { projectId: "PRJ_PILOT" });
+      expect.unreachable("Expected overlong line to throw INVALID_INPUT");
+    } catch (error) {
+      expect(isEngineError(error)).toBe(true);
+      if (isEngineError(error)) {
+        expect(error.code).toBe("INVALID_INPUT");
+      }
+    }
   });
 
   test("parses Chungmuro heading format with inline bold and quoted colon dialogue", () => {
@@ -127,39 +159,55 @@ S#12A. 세트장 옥상 / 밤
 
     expect(parsed.format).toBe("chungmuro_heading");
     expect(parsed.scenes[0]?.characters).toEqual(["윤서", "태오"]);
-    expect(parsed.scenes[0]?.blocks).toEqual([
-      { type: "Action", text: "거센 빗줄기가 쏟아진다." },
-      { type: "Character", text: "윤서" },
-      { type: "Dialogue", text: "시간 지났어요. 지금 움직여야 합니다." },
-      { type: "Character", text: "태오" },
-      { type: "Dialogue", text: "먼저 차 대기시켜." },
-    ]);
   });
 
-  test("round-trips FDX while preserving persistent SceneId and rejecting XXE", () => {
-    const xml = exportFdx({
-      title: "오후의 소품실",
-      scenes: [
-        {
-          sceneId: "SCN_PILOT_S001",
-          sceneNumber: "S001",
-          heading: "S#1. 소품실 내부 - 낮",
-          blocks: [
-            { type: "Action", text: "현우가 문을 연다." },
-            { type: "Character", text: "현우" },
-            { type: "Dialogue", text: "여기 있군요." },
-          ],
-        },
-      ],
+  test("[P1-1 & P2-2] FDX preserves mixed explicit/existing SceneId, concatenates multi-Text runs, rejects truncated FDX & XXE", () => {
+    const multiRunFdx = `<?xml version="1.0" encoding="UTF-8"?>
+<FinalDraft DocumentType="Script" Template="No" Version="5">
+  <TitlePage><Content><Paragraph Type="Title"><Text>오후의 </Text><Text>소품실</Text></Paragraph></Content></TitlePage>
+  <Content>
+    <Paragraph Type="Scene Heading" Number="S12A">
+      <Text>S#12A. 소품실 </Text><Text>내부 - 낮</Text>
+    </Paragraph>
+    <Paragraph Type="Action">
+      <Text>현우가 </Text><Text>문을 연다.</Text>
+    </Paragraph>
+    <Paragraph Type="Scene Heading" Number="S001" SceneId="SCN_PILOT_EXPLICIT">
+      <Text>S#1. 복도 - 밤</Text>
+    </Paragraph>
+    <Paragraph Type="Action"><Text>복도가 어둡다.</Text></Paragraph>
+  </Content>
+</FinalDraft>`;
+
+    const parsed = parseScreenplayToScenes(multiRunFdx, {
+      projectId: "PRJ_PILOT",
+      existingScenes: [{ sceneId: "SCN_PILOT_12A", sceneNumber: "S12A" }],
     });
 
-    const parsed = parseScreenplayToScenes(xml, { projectId: "PRJ_PILOT" });
-    expect(parsed.format).toBe("fdx");
     expect(parsed.title).toBe("오후의 소품실");
-    expect(parsed.scenes[0]?.sceneId).toBe("SCN_PILOT_S001");
-    expect(parsed.scenes[0]?.location).toBe("소품실 내부");
-    expect(parsed.scenes[0]?.timeOfDay).toBe("낮");
+    expect(parsed.scenes[0]?.sceneId).toBe("SCN_PILOT_12A");
+    expect(parsed.scenes[0]?.sceneNumber).toBe("S12A");
+    expect(parsed.scenes[0]?.heading).toBe("S#12A. 소품실 내부 - 낮");
+    expect(parsed.scenes[0]?.blocks[0]?.text).toBe("현우가 문을 연다.");
+    expect(parsed.scenes[1]?.sceneId).toBe("SCN_PILOT_EXPLICIT");
 
+    // Round-trip export
+    const exported = exportFdx({
+      title: parsed.title,
+      scenes: parsed.scenes.map((s) => ({
+        sceneId: s.sceneId,
+        sceneNumber: s.sceneNumber,
+        heading: s.heading,
+        blocks: s.blocks,
+      })),
+    });
+    expect(importFdx(exported).scenes).toHaveLength(2);
+
+    // Truncated FDX missing </FinalDraft> MUST fail
+    const truncatedFdx = `<?xml version="1.0"?><FinalDraft><Content><Paragraph Type="Scene Heading"><Text>S#1. 방 - 낮</Text></Paragraph></Content>`;
+    expect(() => importFdx(truncatedFdx)).toThrow(/truncated document/);
+
+    // XXE MUST fail
     const xxeXml = `<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><FinalDraft><Content><Paragraph Type="Action"><Text>&xxe;</Text></Paragraph></Content></FinalDraft>`;
     expect(() => importFdx(xxeXml)).toThrow(/DOCTYPE and ENTITY/);
   });

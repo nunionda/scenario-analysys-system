@@ -1,6 +1,6 @@
 # AGENTS.md — `@marionette/scenario-analysis-engine` 운영 헌법
 
-> **저장소 역할**: Marionette Production OS 생태계 내 **어댑터 격리형 Script Intelligence 분석 엔진 (Execution Engine)**  
+> **저장소 역할**: Marionette Production OS 생태계 내 **어댑터 격리형 Script Intelligence 분석 엔진 (Execution Engine)**
 > **기준일**: 2026-12-08 (KST) · **최상위 헌장**: `marionette-studio-strategy/AGENT_CONSTITUTION.md` & `AGENT_ROLE_MATRIX.md`
 
 ---
@@ -36,7 +36,7 @@
 
 ## 3. 개발·검증 게이트
 
-- **런타임**: Node.js `>= 22` (ESM), TypeScript `strict: true`, `npm`, `vitest`, `zod@^4`, `eslint@^9`.
+- **런타임**: Node.js `>= 22.13.0` (ESM), TypeScript `strict: true`, `npm`, `vitest`, `zod@^4`, `eslint@^9`.
 - **필수 검증 명령**:
   ```bash
   npm run check

@@ -14,7 +14,8 @@ export const ENGINE_VERSION = "0.1.0";
 
 /**
  * Deterministic Script Intelligence orchestrator.
- * Always validates input/output contracts and enforces `advisoryOnly: true`.
+ * Always validates input/output contracts, verifies canonical key-order-independent contentHash,
+ * honors `options.includeFeasibilityDrafts`, and enforces `advisoryOnly: true`.
  */
 export function runDeterministicAnalysis(
   rawInput: CreateAnalysisRequest,
@@ -40,7 +41,7 @@ export function runDeterministicAnalysis(
     seenIds.add(scene.sceneId);
   }
 
-  // Verify contentHash integrity against Production OS computeScenesHash
+  // Verify contentHash integrity using canonical key-order-independent Production OS hashing
   const computedHash = computeScenesHash(input.scenes);
   if (computedHash !== input.contentHash) {
     throw new EngineError(
@@ -56,11 +57,15 @@ export function runDeterministicAnalysis(
       codaStartSceneId: input.options?.codaStartSceneId,
     });
 
-  const feasibility = analyzeFeasibility(input.scenes);
+  const includeFeasibility = input.options?.includeFeasibilityDrafts ?? true;
+  const feasibility = includeFeasibility
+    ? analyzeFeasibility(input.scenes)
+    : null;
+
   const market = predictMarket(input.scenes, {
     profile: input.profile,
-    vfxTier3Count: feasibility.vfxTierCounts.tier3,
-    vfxTier2Count: feasibility.vfxTierCounts.tier2,
+    vfxTier3Count: feasibility?.vfxTierCounts.tier3 ?? 0,
+    vfxTier2Count: feasibility?.vfxTierCounts.tier2 ?? 0,
   });
 
   const report: ScriptAnalysisReport = {

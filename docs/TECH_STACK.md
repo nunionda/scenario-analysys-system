@@ -7,8 +7,8 @@
 
 | 영역 | 채택 기술 | 선정 근거 |
 |---|---|---|
-| **런타임** | Node.js `>= 22` (ESM) | Production OS와 단일 런타임 정렬, 내장 `node:sqlite`·`node:crypto`·`node:http` 활용 |
-| **패키지 매니저** | `npm` (`package-lock.json`) | Production OS 워크스페이스 표준 정렬 (Bun 제거) |
+| **런타임** | Node.js `>= 22.13.0` (ESM) | Production OS와 단일 런타임 및 잠긴 개발 도구(`vitest`/`eslint-visitor-keys`) 최소 버전 정렬, 내장 `node:sqlite`·`node:crypto`·`node:http` 활용 |
+| **패키지 매니저** | `npm` (`package-lock.json`) | Production OS 워크스페이스 표준 정렬 |
 | **언어** | TypeScript `^5.9` (`strict: true`, `verbatimModuleSyntax: true`) | `ES2022` 타깃, `moduleResolution: "bundler"` |
 | **스키마 검증** | `zod@^4.6.7` | Production OS `packages/domain`과 동일 버전, `advisoryOnly: z.literal(true)` 강제 |
 | **PDF 텍스트 추출** | `unpdf` (MIT, native ESM) | `pdf-parse@2.4.5`의 v1/v2 API 불일치 및 `@napi-rs/canvas` 네이티브 의존 제거, 순수 Node 22 + Vitest 무폴리필 호환 |

@@ -6,7 +6,7 @@ Marionette Production OS 생태계에서 시나리오 정규화 및 결정론적
 
 ## Getting Started
 
-- **요구 환경**: Node.js `>= 22`, npm
+- **요구 환경**: Node.js `>= 22.13.0`, npm
 
 ```bash
 npm install

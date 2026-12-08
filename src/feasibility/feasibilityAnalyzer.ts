@@ -246,5 +246,12 @@ export function analyzeFeasibility(
     },
     vfxScenes,
     dialogueOnlyVfxMentions,
+    methodology: {
+      evidenceStatus: "가정/추정",
+      referenceDate: "2026-12-08",
+      ruleVersion: "feasibility-vfx-tier-v1.0",
+      source:
+        "내부 결정론 휴리스틱 (Tier 1: 20~40h / Tier 2: 40~80h / Tier 3: 80~200h+ 물리 액션·화면·대사 분리 기준 가정치; 프로덕션 정본 브레이크다운 아님)",
+    },
   };
 }
