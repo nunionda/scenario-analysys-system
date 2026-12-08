@@ -85,18 +85,12 @@ function parseAttributes(rawAttrs: string): Record<string, string> {
 }
 
 /**
- * Deterministic strict XML tree parser that validates balanced nesting and closing tags
- * so truncated or malformed FDX documents are explicitly rejected.
+ * Single left-to-right strict XML tree parser that handles processing instructions,
+ * real XML comments, CDATA sections (preserving literal `<!-- ... -->` inside CDATA),
+ * DTD/ENTITY rejection, quote-aware `>` scanning, and balanced closing tags.
  */
 function parseStrictXmlRoot(xml: string): XmlNode {
-  const stripped = xml
-    .replace(/^\uFEFF/, "")
-    .replace(/<\?xml\b[^?]*\?>/gi, "")
-    .replace(/<!--[\s\S]*?-->/g, "");
-
-  if (stripped.includes("<!--")) {
-    throw new EngineError("INVALID_INPUT", "Invalid FDX XML: unclosed comment");
-  }
+  const stripped = xml.replace(/^\uFEFF/, "");
 
   const stack: XmlNode[] = [];
   let root: XmlNode | null = null;
@@ -131,17 +125,51 @@ function parseStrictXmlRoot(xml: string): XmlNode {
       }
     }
 
-    // Handle CDATA sections cleanly
+    // XML declaration / processing instruction (`<?...?>`)
+    if (stripped.startsWith("<?", lt)) {
+      const piEnd = stripped.indexOf("?>", lt + 2);
+      if (piEnd === -1) {
+        throw new EngineError(
+          "INVALID_INPUT",
+          "Invalid FDX XML: unclosed processing instruction",
+        );
+      }
+      pos = piEnd + 2;
+      continue;
+    }
+
+    // Real XML comment (`<!--...-->`) — skipped ONLY outside CDATA
+    if (stripped.startsWith("<!--", lt)) {
+      const commentEnd = stripped.indexOf("-->", lt + 4);
+      if (commentEnd === -1) {
+        throw new EngineError("INVALID_INPUT", "Invalid FDX XML: unclosed comment");
+      }
+      pos = commentEnd + 3;
+      continue;
+    }
+
+    // CDATA section (`<![CDATA[...]]>`) — preserves exact literal contents (including `<!-- ... -->`)
     if (stripped.startsWith("<![CDATA[", lt)) {
       const cdataEnd = stripped.indexOf("]]>", lt + 9);
       if (cdataEnd === -1) {
-        throw new EngineError("INVALID_INPUT", "Invalid FDX XML: unclosed CDATA section");
+        throw new EngineError(
+          "INVALID_INPUT",
+          "Invalid FDX XML: unclosed CDATA section",
+        );
       }
       if (stack.length > 0) {
         stack[stack.length - 1]!.textParts.push(stripped.slice(lt + 9, cdataEnd));
       }
       pos = cdataEnd + 3;
       continue;
+    }
+
+    // Forbid DOCTYPE / ENTITY declarations outside CDATA
+    if (/^<!(?:DOCTYPE|ENTITY)\b/i.test(stripped.slice(lt, lt + 16))) {
+      throw new EngineError(
+        "INVALID_INPUT",
+        "Invalid FDX XML: DOCTYPE and ENTITY declarations are forbidden",
+      );
     }
 
     // Scan until closing `>` while respecting single/double-quoted attribute values
@@ -313,12 +341,6 @@ export function importFdx(xml: string): FdxDocument {
     throw new EngineError(
       "PAYLOAD_TOO_LARGE",
       `FDX payload exceeds maximum allowed size (${MAX_FDX_BYTES} bytes)`,
-    );
-  }
-  if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xml)) {
-    throw new EngineError(
-      "INVALID_INPUT",
-      "Invalid FDX XML: DOCTYPE and ENTITY declarations are forbidden",
     );
   }
 

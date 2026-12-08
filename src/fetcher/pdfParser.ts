@@ -54,10 +54,26 @@ function isPositionedItem(item: RawPdfTextItem): item is {
  * so Chungmuro indented speakers (14+ spaces), parentheticals (10+ spaces), and dialogue (4-13 spaces)
  * are preserved instead of flattened.
  */
+interface ReconstructedPage {
+  text: string;
+  layoutPreserved: boolean;
+  pageMinX: number;
+  lastLineX: number;
+  lastLineIndentCols: number;
+}
+
+const CHUNGMURO_HEADING_PREFIX_RE = /^\s*(?:#{1,4}\s*)?(?:\*\*)?S#\s*\d+[A-Za-z]?/u;
+
+/**
+ * Reconstructs visual lines and leading indentation from PDF text item X/Y coordinates
+ * using per-page margin inference. Previous-page margin is only used as a continuation hint
+ * when the previous page ended on an indented dialogue line and the current page starts at
+ * that same X coordinate with no further-left margin on the page.
+ */
 function reconstructPageTextWithIndentation(
   rawItems: readonly RawPdfTextItem[],
-  documentMinX?: number,
-): { text: string; layoutPreserved: boolean } {
+  prevPageHint?: { pageMinX: number; lastLineX: number; lastLineIndentCols: number },
+): ReconstructedPage {
   const positioned: PositionedTextItem[] = [];
   for (const raw of rawItems) {
     if (!isPositionedItem(raw)) continue;
@@ -77,7 +93,13 @@ function reconstructPageTextWithIndentation(
   }
 
   if (positioned.length === 0) {
-    return { text: "", layoutPreserved: false };
+    return {
+      text: "",
+      layoutPreserved: false,
+      pageMinX: 0,
+      lastLineX: 0,
+      lastLineIndentCols: 0,
+    };
   }
 
   // Group items by Y coordinate (within 2.5pt tolerance)
@@ -101,11 +123,30 @@ function reconstructPageTextWithIndentation(
     b.items.some((i) => i.str.trim().length > 0),
   );
   if (nonEmptyBuckets.length === 0) {
-    return { text: "", layoutPreserved: false };
+    return {
+      text: "",
+      layoutPreserved: false,
+      pageMinX: 0,
+      lastLineX: 0,
+      lastLineIndentCols: 0,
+    };
   }
 
   const pageMinX = Math.min(...nonEmptyBuckets.map((b) => b.items[0]!.x));
-  const minX = documentMinX !== undefined ? Math.min(documentMinX, pageMinX) : pageMinX;
+  const firstBucketText = nonEmptyBuckets[0]!.items.map((i) => i.str).join("");
+  const firstLineX = nonEmptyBuckets[0]!.items[0]!.x;
+
+  // Use per-page minX by default; only borrow prevPageHint.pageMinX when this page has no
+  // left-margin lines and starts at the exact dialogue-continuation X of the previous page.
+  const isDialogueContinuationOnlyPage =
+    prevPageHint !== undefined &&
+    prevPageHint.lastLineIndentCols >= 4 &&
+    prevPageHint.pageMinX < pageMinX - 4 &&
+    Math.abs(firstLineX - prevPageHint.lastLineX) <= 6 &&
+    Math.abs(pageMinX - prevPageHint.lastLineX) <= 6 &&
+    !CHUNGMURO_HEADING_PREFIX_RE.test(firstBucketText);
+
+  const minX = isDialogueContinuationOnlyPage ? prevPageHint.pageMinX : pageMinX;
 
   // Estimate average character cell width from font size (standard monospace/screenplay ~0.55 * fontSize)
   const charWidths: number[] = [];
@@ -121,7 +162,8 @@ function reconstructPageTextWithIndentation(
       ? Math.max(4, Math.min(14, charWidths[Math.floor(charWidths.length / 2)]!))
       : 6;
 
-  // Estimate normal line spacing to insert blank lines on vertical gaps (paragraph breaks)
+  // Estimate single-line spacing using lower quartile (25th percentile) so pages with
+  // multiple paragraph breaks still detect blank lines accurately.
   const yGaps: number[] = [];
   for (let i = 1; i < nonEmptyBuckets.length; i += 1) {
     const gap = nonEmptyBuckets[i - 1]!.y - nonEmptyBuckets[i]!.y;
@@ -129,7 +171,9 @@ function reconstructPageTextWithIndentation(
   }
   yGaps.sort((a, b) => a - b);
   const normalLineGap =
-    yGaps.length > 0 ? yGaps[Math.floor(yGaps.length / 2)]! : 14;
+    yGaps.length > 0
+      ? Math.max(8, yGaps[Math.floor(yGaps.length * 0.25)]!)
+      : 14;
 
   const outputLines: string[] = [];
   for (let i = 0; i < nonEmptyBuckets.length; i += 1) {
@@ -173,10 +217,19 @@ function reconstructPageTextWithIndentation(
     nonEmptyBuckets.map((b) => Math.round(b.items[0]!.x)),
   );
   const layoutPreserved = distinctX.size > 0;
+  const lastBucket = nonEmptyBuckets[nonEmptyBuckets.length - 1]!;
+  const lastLineX = lastBucket.items[0]!.x;
+  const lastLineIndentCols = Math.max(
+    0,
+    Math.min(40, Math.round((lastLineX - minX) / medianCharWidth)),
+  );
 
   return {
     text: outputLines.join("\n"),
     layoutPreserved,
+    pageMinX: minX,
+    lastLineX,
+    lastLineIndentCols,
   };
 }
 
@@ -203,45 +256,36 @@ export async function extractPdfText(
     const pdf = await getDocumentProxy(new Uint8Array(bytes));
     try {
       const totalPages = pdf.numPages;
-      const allPageItems: RawPdfTextItem[][] = [];
-      let documentMinX = Number.POSITIVE_INFINITY;
+      const pageTexts: string[] = [];
+      let anyLayoutPreserved = false;
+      let prevPageHint:
+        | { pageMinX: number; lastLineX: number; lastLineIndentCols: number }
+        | undefined;
 
       for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
         const page = await pdf.getPage(pageNum);
         const content = await page.getTextContent();
-        const items = content.items as RawPdfTextItem[];
-        allPageItems.push(items);
-        for (const raw of items) {
-          if (isPositionedItem(raw) && raw.str.trim().length > 0) {
-            const tx = raw.transform[4]!;
-            if (tx < documentMinX) documentMinX = tx;
-          }
-        }
-      }
-
-      const resolvedMinX = Number.isFinite(documentMinX)
-        ? documentMinX
-        : undefined;
-
-      const pageTexts: string[] = [];
-      let anyLayoutPreserved = false;
-
-      for (const items of allPageItems) {
         const reconstructed = reconstructPageTextWithIndentation(
-          items,
-          resolvedMinX,
+          content.items as RawPdfTextItem[],
+          prevPageHint,
         );
         if (reconstructed.layoutPreserved) {
           anyLayoutPreserved = true;
         }
         if (reconstructed.text.trim().length > 0) {
           pageTexts.push(reconstructed.text);
+          prevPageHint = {
+            pageMinX: reconstructed.pageMinX,
+            lastLineX: reconstructed.lastLineX,
+            lastLineIndentCols: reconstructed.lastLineIndentCols,
+          };
         }
       }
 
-      // Join pages with a single newline (NOT an artificial blank line) so dialogue continuing
-      // across a page break preserves the active speaker while unindented Action naturally resets it.
-      const text = pageTexts.join("\n");
+      // Join pages with a form-feed (`\f`) sentinel so downstream parsers distinguish PDF page
+      // boundaries from real blank lines (allowing new Fountain speakers on page N+1 while
+      // preserving indented dialogue continuation).
+      const text = pageTexts.join("\n\f\n");
       if (text.trim().length === 0) {
         throw new EngineError(
           "PARSE_FAILED",

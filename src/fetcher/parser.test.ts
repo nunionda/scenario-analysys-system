@@ -207,19 +207,23 @@ Welcome to the party.
     const truncatedFdx = `<?xml version="1.0"?><FinalDraft><Content><Paragraph Type="Scene Heading"><Text>S#1. 방 - 낮</Text></Paragraph></Content>`;
     expect(() => importFdx(truncatedFdx)).toThrow(/truncated document/);
 
-    // [P2-1] Quoted attribute containing `>` and CDATA MUST parse cleanly
+    // [P2-1] Quoted attribute containing `>` and CDATA containing comment-like literal MUST parse verbatim
     const quotedGtFdx = `<?xml version="1.0" encoding="UTF-8"?>
+<!-- real XML comment outside CDATA -->
 <FinalDraft DocumentType="Script" Version="5">
   <Content>
     <Paragraph Label="Act 1 > Beat 2" Type="Scene Heading" Number="S001">
       <Text><![CDATA[S#1. 소품실 > 내부 - 낮]]></Text>
     </Paragraph>
-    <Paragraph Type="Action"><Text>문이 열린다.</Text></Paragraph>
+    <Paragraph Type="Action"><Text><![CDATA[모니터에 <!-- LITERAL_COMMENT --> 표시된다.]]></Text></Paragraph>
   </Content>
 </FinalDraft>`;
     const quotedParsed = importFdx(quotedGtFdx);
     expect(quotedParsed.scenes).toHaveLength(1);
     expect(quotedParsed.scenes[0]?.heading).toBe("S#1. 소품실 > 내부 - 낮");
+    expect(quotedParsed.scenes[0]?.blocks[0]?.text).toBe(
+      "모니터에 <!-- LITERAL_COMMENT --> 표시된다.",
+    );
 
     // XXE MUST fail
     const xxeXml = `<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><FinalDraft><Content><Paragraph Type="Action"><Text>&xxe;</Text></Paragraph></Content></FinalDraft>`;

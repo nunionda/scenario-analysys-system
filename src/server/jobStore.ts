@@ -73,6 +73,42 @@ export function createSqliteJobStore(dbPath?: string): AnalysisJobStore {
       ) STRICT;
     `);
 
+    // If a pre-existing `analysis_jobs` table already has `project_id` (ea1517e-compatible schema),
+    // safely migrate its rows into `analysis_jobs_v2` inside a single transaction so existing
+    // jobIds and project-scoped idempotency keys remain intact. Legacy 6224be0 tables (without
+    // `project_id`) are intentionally left untouched and isolated.
+    const legacyCols = db
+      .prepare("PRAGMA table_info(analysis_jobs)")
+      .all() as Array<{ name?: unknown }>;
+    const hasCompatibleProjectScopedLegacy = legacyCols.some(
+      (col) => col.name === "project_id",
+    );
+    if (hasCompatibleProjectScopedLegacy) {
+      let inMigrationTx = false;
+      db.exec("BEGIN IMMEDIATE");
+      inMigrationTx = true;
+      try {
+        db.exec(`
+          INSERT OR IGNORE INTO analysis_jobs_v2 (
+            job_id, project_id, idempotency_key, request_hash, status, response_json, created_at, updated_at
+          )
+          SELECT job_id, project_id, idempotency_key, request_hash, status, response_json, created_at, updated_at
+          FROM analysis_jobs;
+        `);
+        db.exec("COMMIT");
+        inMigrationTx = false;
+      } catch (migErr) {
+        if (inMigrationTx) {
+          try {
+            db.exec("ROLLBACK");
+          } catch {
+            // preserve original error
+          }
+        }
+        throw migErr;
+      }
+    }
+
     selectByProjectKey = db.prepare(
       "SELECT * FROM analysis_jobs_v2 WHERE project_id = ? AND idempotency_key = ?",
     );

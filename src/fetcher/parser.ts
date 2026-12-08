@@ -281,6 +281,11 @@ function parseChungmuroBodyBlocks(
   let boldSpeakerPending = false;
 
   for (const ln of lines) {
+    // PDF page-break sentinel (`\f`) does not reset Chungmuro speaker state so indented dialogue
+    // continuing across pages stays attached while unindented Action or new indented speakers reset naturally.
+    if (ln === "\f") {
+      continue;
+    }
     const s = ln.trim();
     if (!s) {
       activeSpeaker = false;
@@ -385,12 +390,20 @@ function parseFountainBodyBlocks(
   const blocks: ScriptBlock[] = [];
   let activeSpeaker = false;
   let prevBlank = true;
+  let atPageBreak = false;
 
   for (const ln of lines) {
+    // PDF page-break sentinel: allow a new Fountain speaker at top of the next page to start
+    // a fresh Character block, while non-speaker text continues the active speaker's dialogue.
+    if (ln === "\f") {
+      atPageBreak = true;
+      continue;
+    }
     const s = ln.trim();
     if (!s) {
       activeSpeaker = false;
       prevBlank = true;
+      atPageBreak = false;
       continue;
     }
 
@@ -399,20 +412,21 @@ function parseFountainBodyBlocks(
       blocks.push({ type: "Action", text: s });
       activeSpeaker = false;
       prevBlank = false;
+      atPageBreak = false;
       continue;
     }
 
     const forcedSp = FORCED_FOUNTAIN_SPEAKER_RE.exec(ln);
-    if (
-      !activeSpeaker &&
-      prevBlank &&
-      (forcedSp?.[1] || isAsciiUppercaseSpeaker(ln))
-    ) {
+    const isSpeakerCandidate =
+      Boolean(forcedSp?.[1]) || isAsciiUppercaseSpeaker(ln);
+
+    if ((!activeSpeaker && prevBlank && isSpeakerCandidate) || (atPageBreak && isSpeakerCandidate)) {
       const sp = cleanSpeakerName(forcedSp?.[1] ?? s);
       if (sp) {
         blocks.push({ type: "Character", text: sp });
         activeSpeaker = true;
         prevBlank = false;
+        atPageBreak = false;
         continue;
       }
     }
@@ -423,6 +437,7 @@ function parseFountainBodyBlocks(
         text: s.replace(/^\(|\)$/g, "").trim(),
       });
       prevBlank = false;
+      atPageBreak = false;
       continue;
     }
 
@@ -434,11 +449,13 @@ function parseFountainBodyBlocks(
         blocks.push({ type: "Dialogue", text: s });
       }
       prevBlank = false;
+      atPageBreak = false;
       continue;
     }
 
     blocks.push({ type: "Action", text: s });
     prevBlank = false;
+    atPageBreak = false;
   }
 
   return blocks;

@@ -204,6 +204,65 @@ describe("PDF Parser (unpdf X/Y indentation restoration / Node 22 ESM)", () => {
     ]);
   });
 
+  test("[P1-1] starts a new Fountain Character on page 2 line 1 (ALICE on p1 -> BOB on p2)", async () => {
+    const pdfBytes = createPositionedMultiPagePdf([
+      [
+        { x: 72, y: 720, text: "INT. STUDIO ROOM - DAY" },
+        { x: 72, y: 690, text: "Alice stands near the door." },
+        { x: 220, y: 660, text: "ALICE" },
+        { x: 140, y: 644, text: "Are you ready to start?" },
+      ],
+      [
+        { x: 220, y: 720, text: "BOB" },
+        { x: 140, y: 704, text: "Yes, let us begin now." },
+      ],
+    ]);
+
+    const parsed = await parsePdfBytesToScenes(pdfBytes, {
+      projectId: "PRJ_PILOT",
+    });
+
+    expect(parsed.format).toBe("fountain");
+    expect(parsed.scenes).toHaveLength(1);
+    expect(parsed.scenes[0]?.characters).toEqual(["ALICE", "BOB"]);
+    expect(parsed.scenes[0]?.blocks).toEqual([
+      { type: "Action", text: "Alice stands near the door." },
+      { type: "Character", text: "ALICE" },
+      { type: "Dialogue", text: "Are you ready to start?" },
+      { type: "Character", text: "BOB" },
+      { type: "Dialogue", text: "Yes, let us begin now." },
+    ]);
+  });
+
+  test("[P1-2] infers per-page minX so shifted margin on page 2 (p1 X=72, p2 X=120) does not merge Action into Dialogue", async () => {
+    const pdfBytes = createPositionedMultiPagePdf([
+      [
+        { x: 72, y: 720, text: "S#1. 첫 번째 방 / 낮" },
+        { x: 72, y: 690, text: "현우가 책상에 앉아 있다." },
+      ],
+      [
+        // Shifted left margin X=120 on page 2
+        { x: 120, y: 720, text: "S#2. 두 번째 방 / 밤" },
+        { x: 268, y: 690, text: "태오" },
+        { x: 168, y: 674, text: "지금 바로 출발하자." },
+        { x: 120, y: 644, text: "태오가 급히 문을 열고 나간다." },
+      ],
+    ]);
+
+    const parsed = await parsePdfBytesToScenes(pdfBytes, {
+      projectId: "PRJ_PILOT",
+    });
+
+    expect(parsed.format).toBe("chungmuro_indent");
+    expect(parsed.scenes).toHaveLength(2);
+    expect(parsed.scenes[1]?.characters).toEqual(["태오"]);
+    expect(parsed.scenes[1]?.blocks).toEqual([
+      { type: "Character", text: "태오" },
+      { type: "Dialogue", text: "지금 바로 출발하자." },
+      { type: "Action", text: "태오가 급히 문을 열고 나간다." },
+    ]);
+  });
+
   test("throws PARSE_FAILED for corrupted PDF bytes", async () => {
     const corrupted = new Uint8Array(Buffer.from("not a valid pdf file"));
     try {

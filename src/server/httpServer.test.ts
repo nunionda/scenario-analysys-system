@@ -351,4 +351,90 @@ describe("HTTP Adapter Server (Trust Boundary, Early 413, Project Scope, SQLite 
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  test("[P1-3] migrates ea1517e-compatible project-scoped analysis_jobs rows into analysis_jobs_v2 preserving jobId and idempotency", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "scenario-engine-ea1517e-"));
+    const dbFile = join(tempDir, "jobs.sqlite");
+    try {
+      const migratedJobId = "ANL_EA1517E001";
+      const migratedKey = "ea1517e-existing-key";
+      const reqBytes = Buffer.from(JSON.stringify(validRequestA), "utf8");
+      const { createHash } = await import("node:crypto");
+      const reqHash = createHash("sha256").update(reqBytes).digest("hex");
+
+      const legacyResponse = {
+        jobId: migratedJobId,
+        projectId: "PRJ_PILOT",
+        idempotencyKey: migratedKey,
+        status: "succeeded",
+        advisoryOnly: true,
+        requiresHumanReview: true,
+        createdAt: "2026-12-08T12:00:00.000Z",
+        updatedAt: "2026-12-08T12:00:00.000Z",
+        report: null,
+        error: null,
+      };
+
+      // Seed an ea1517e-compatible `analysis_jobs` table WITH `project_id`
+      const preDb = new DatabaseSync(dbFile);
+      preDb.exec(`
+        CREATE TABLE analysis_jobs (
+          job_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          idempotency_key TEXT NOT NULL,
+          request_hash TEXT NOT NULL,
+          status TEXT NOT NULL,
+          response_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (project_id, idempotency_key)
+        ) STRICT;
+      `);
+      preDb
+        .prepare(
+          `INSERT INTO analysis_jobs (job_id, project_id, idempotency_key, request_hash, status, response_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          migratedJobId,
+          "PRJ_PILOT",
+          migratedKey,
+          reqHash,
+          "succeeded",
+          JSON.stringify(legacyResponse),
+          "2026-12-08T12:00:00.000Z",
+          "2026-12-08T12:00:00.000Z",
+        );
+      preDb.close();
+
+      // Upgraded server migrates the row and serves both GET by jobId and idempotent POST replay
+      const upgraded = await startScenarioEngineServer({ dbPath: dbFile });
+      try {
+        const getRes = await fetch(
+          `${upgraded.baseUrl}/api/v1/analyses/${migratedJobId}`,
+          { headers: { "X-Marionette-Project-Id": "PRJ_PILOT" } },
+        );
+        expect(getRes.status).toBe(200);
+        const fetched = (await getRes.json()) as { jobId: string };
+        expect(fetched.jobId).toBe(migratedJobId);
+
+        const replayRes = await fetch(`${upgraded.baseUrl}/api/v1/analyses`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": migratedKey,
+            "X-Marionette-Project-Id": "PRJ_PILOT",
+          },
+          body: reqBytes,
+        });
+        expect(replayRes.status).toBe(200);
+        const replayed = (await replayRes.json()) as { jobId: string };
+        expect(replayed.jobId).toBe(migratedJobId);
+      } finally {
+        await upgraded.close();
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
