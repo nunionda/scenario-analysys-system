@@ -192,6 +192,39 @@ describe("Production OS domain contracts (Zod v4)", () => {
     expect(osVersion.authorId).toBe("acc-writer");
     expect(osVersion.approvedBy).toBe("acc-director");
 
+    // [P2-5] Draft version with explicit null approval fields MUST succeed
+    const draftWithExplicitNulls = ScriptVersionRecordSchema.safeParse({
+      id: "SCR_PILOT_V1",
+      projectId: "PRJ_PILOT",
+      versionNumber: 1,
+      title: "초고 v1",
+      contentHash: computeScenesHash(pilotV1Scenes),
+      authorId: "acc-writer",
+      authorName: "김서연",
+      status: "draft",
+      revisionNote: "초고 등록",
+      scenes: pilotV1Scenes,
+      approvedBy: null,
+      approvedRole: null,
+      approvedAt: null,
+      approvalReason: null,
+      createdAt: "2026-12-05T14:00:00+09:00",
+    });
+    expect(draftWithExplicitNulls.success).toBe(true);
+
+    // [P2-5] Missing required author/approval keys MUST be rejected
+    const missingRequiredKeys = ScriptVersionRecordSchema.safeParse({
+      id: "SCR_PILOT_V1",
+      projectId: "PRJ_PILOT",
+      versionNumber: 1,
+      title: "초고 v1",
+      contentHash: computeScenesHash(pilotV1Scenes),
+      status: "draft",
+      scenes: pilotV1Scenes,
+      createdAt: "2026-12-05T14:00:00+09:00",
+    });
+    expect(missingRequiredKeys.success).toBe(false);
+
     const req = mapScriptVersionToAnalysisRequest(osVersion, "kr_feature", {
       includeFeasibilityDrafts: false,
     });

@@ -56,6 +56,7 @@ function isPositionedItem(item: RawPdfTextItem): item is {
  */
 function reconstructPageTextWithIndentation(
   rawItems: readonly RawPdfTextItem[],
+  documentMinX?: number,
 ): { text: string; layoutPreserved: boolean } {
   const positioned: PositionedTextItem[] = [];
   for (const raw of rawItems) {
@@ -103,9 +104,8 @@ function reconstructPageTextWithIndentation(
     return { text: "", layoutPreserved: false };
   }
 
-  const minX = Math.min(
-    ...nonEmptyBuckets.map((b) => b.items[0]!.x),
-  );
+  const pageMinX = Math.min(...nonEmptyBuckets.map((b) => b.items[0]!.x));
+  const minX = documentMinX !== undefined ? Math.min(documentMinX, pageMinX) : pageMinX;
 
   // Estimate average character cell width from font size (standard monospace/screenplay ~0.55 * fontSize)
   const charWidths: number[] = [];
@@ -203,14 +203,33 @@ export async function extractPdfText(
     const pdf = await getDocumentProxy(new Uint8Array(bytes));
     try {
       const totalPages = pdf.numPages;
-      const pageTexts: string[] = [];
-      let anyLayoutPreserved = false;
+      const allPageItems: RawPdfTextItem[][] = [];
+      let documentMinX = Number.POSITIVE_INFINITY;
 
       for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
         const page = await pdf.getPage(pageNum);
         const content = await page.getTextContent();
+        const items = content.items as RawPdfTextItem[];
+        allPageItems.push(items);
+        for (const raw of items) {
+          if (isPositionedItem(raw) && raw.str.trim().length > 0) {
+            const tx = raw.transform[4]!;
+            if (tx < documentMinX) documentMinX = tx;
+          }
+        }
+      }
+
+      const resolvedMinX = Number.isFinite(documentMinX)
+        ? documentMinX
+        : undefined;
+
+      const pageTexts: string[] = [];
+      let anyLayoutPreserved = false;
+
+      for (const items of allPageItems) {
         const reconstructed = reconstructPageTextWithIndentation(
-          content.items as RawPdfTextItem[],
+          items,
+          resolvedMinX,
         );
         if (reconstructed.layoutPreserved) {
           anyLayoutPreserved = true;
@@ -220,7 +239,9 @@ export async function extractPdfText(
         }
       }
 
-      const text = pageTexts.join("\n\n");
+      // Join pages with a single newline (NOT an artificial blank line) so dialogue continuing
+      // across a page break preserves the active speaker while unindented Action naturally resets it.
+      const text = pageTexts.join("\n");
       if (text.trim().length === 0) {
         throw new EngineError(
           "PARSE_FAILED",

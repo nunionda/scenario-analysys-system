@@ -57,15 +57,15 @@ export function runDeterministicAnalysis(
       codaStartSceneId: input.options?.codaStartSceneId,
     });
 
+  // Always compute feasibility signals for consistent market scale estimation;
+  // `includeFeasibilityDrafts: false` only omits the feasibility section from the returned report.
+  const computedFeasibility = analyzeFeasibility(input.scenes);
   const includeFeasibility = input.options?.includeFeasibilityDrafts ?? true;
-  const feasibility = includeFeasibility
-    ? analyzeFeasibility(input.scenes)
-    : null;
 
   const market = predictMarket(input.scenes, {
     profile: input.profile,
-    vfxTier3Count: feasibility?.vfxTierCounts.tier3 ?? 0,
-    vfxTier2Count: feasibility?.vfxTierCounts.tier2 ?? 0,
+    vfxTier3Count: computedFeasibility.vfxTierCounts.tier3,
+    vfxTier2Count: computedFeasibility.vfxTierCounts.tier2,
   });
 
   const report: ScriptAnalysisReport = {
@@ -88,7 +88,7 @@ export function runDeterministicAnalysis(
     },
     creative,
     market,
-    feasibility,
+    feasibility: includeFeasibility ? computedFeasibility : null,
   };
 
   return ScriptAnalysisReportSchema.parse(report);

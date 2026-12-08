@@ -14,7 +14,7 @@
 | **PDF 텍스트 추출** | `unpdf` (MIT, native ESM) | `pdf-parse@2.4.5`의 v1/v2 API 불일치 및 `@napi-rs/canvas` 네이티브 의존 제거, 순수 Node 22 + Vitest 무폴리필 호환 |
 | **로컬 잡 저장소** | `node:sqlite` (`DatabaseSync`, `STRICT`, `BEGIN IMMEDIATE`) | Zero-Infra 로컬 멱등성·잡 캐시 저장소 (`SCENARIO_ENGINE_DATA_DIR`, 기본 `.local/engine-data`) |
 | **린터** | `eslint@^9` + `@typescript-eslint@^8` (`eslint.config.mjs`) | Production OS ESLint 9 flat config 정렬 |
-| **테스트 러너** | `vitest@^5.1.0` (`environment: "node"`) | Production OS `apps/web` 테스트 러너 정렬 |
+| **테스트 러너** | `vitest@^5.1.0` (`environment: "node"`) | Production OS `apps/web` 테스트 러너 정렬 (`vite`/`vitest` 지원 범위 `^20.19.0 \|\| >=22.12.0` 및 `eslint-visitor-keys` `^20.19.0 \|\| ^22.13.0 \|\| >=24` 교집합 → `package.json` `engines.node: ">=22.13.0"`) |
 
 ## 2. 향후 클라우드·ML 전환 경계 (To-Be, `[제안/목표]`)
 

@@ -172,6 +172,38 @@ describe("PDF Parser (unpdf X/Y indentation restoration / Node 22 ESM)", () => {
     ]);
   });
 
+  test("[P1-2] preserves active speaker for Korean dialogue continuing across a PDF page break while unindented Action resets it", async () => {
+    const pdfBytes = createPositionedMultiPagePdf([
+      [
+        { x: 72, y: 720, text: "S#1. 서울 세트장 소품실 / 낮" },
+        { x: 220, y: 690, text: "현우" },
+        { x: 120, y: 674, text: "첫 번째 페이지 끝의 대사입니다." },
+      ],
+      [
+        // Continues indented dialogue on page 2 -> MUST stay Dialogue under 현우
+        { x: 120, y: 720, text: "두 번째 페이지로 이어지는 대사입니다." },
+        // Unindented Action immediately after -> MUST reset speaker and become Action
+        { x: 72, y: 690, text: "현우가 조용히 문을 닫는다." },
+      ],
+    ]);
+
+    const parsed = await parsePdfBytesToScenes(pdfBytes, {
+      projectId: "PRJ_PILOT",
+    });
+
+    expect(parsed.totalPages).toBe(2);
+    expect(parsed.scenes).toHaveLength(1);
+    expect(parsed.scenes[0]?.characters).toEqual(["현우"]);
+    expect(parsed.scenes[0]?.blocks).toEqual([
+      { type: "Character", text: "현우" },
+      {
+        type: "Dialogue",
+        text: "첫 번째 페이지 끝의 대사입니다. 두 번째 페이지로 이어지는 대사입니다.",
+      },
+      { type: "Action", text: "현우가 조용히 문을 닫는다." },
+    ]);
+  });
+
   test("throws PARSE_FAILED for corrupted PDF bytes", async () => {
     const corrupted = new Uint8Array(Buffer.from("not a valid pdf file"));
     try {

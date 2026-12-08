@@ -14,9 +14,9 @@
 
 ## 2. HTTP 어댑터 엔드포인트 및 신뢰 경계 (`src/server/httpServer.ts`)
 
-- **내부 전용 바인딩 기본값**: 기본 바인딩 호스트는 `127.0.0.1`(loopback)이다. 비-loopback 바인딩은 `SCENARIO_ENGINE_SERVICE_TOKEN`(`serviceToken`)이 설정되지 않으면 시작 자체를 거부한다(Fail-Closed).
+- **내부 전용 바인딩 기본값**: 유일한 공개 서버 진입점은 `startScenarioEngineServer`이며 기본 바인딩 호스트는 `127.0.0.1`(loopback)이다. 비-loopback 바인딩은 `SCENARIO_ENGINE_SERVICE_TOKEN`(`serviceToken`)이 설정되지 않으면 시작 자체를 거부한다(Fail-Closed). 원시 `node:http.Server`는 공개 노출하지 않는다.
 - **서비스 인증**: `serviceToken`이 설정된 경우 모든 `/api/v1/*` 요청은 `Authorization: Bearer <token>`(`timingSafeEqual`)을 필수로 검증한다(실패 시 `401 UNAUTHORIZED`).
-- **프로젝트 스코프 격리**: 멱등 키는 `(projectId, Idempotency-Key)` 단위로 격리 저장되며, `GET /api/v1/analyses/:jobId`는 `X-Marionette-Project-Id` 헤더를 필수로 검증해 타 프로젝트 잡 조회를 `404 NOT_FOUND`로 차단한다.
+- **프로젝트 스코프 격리 및 헤더 소유권**: `X-Marionette-Project-Id` 헤더는 인증·RBAC 검증을 완료한 **Production OS BFF 서버가 자체 세션·라우트 컨텍스트에서 결정해 주입하는 서버 전용 헤더**이며, 브라우저/외부 클라이언트가 임의로 전달한 값을 그대로 신뢰·포워딩해서는 안 된다. 멱등 키는 `(projectId, Idempotency-Key)` 단위로 격리 저장되며(`analysis_jobs_v2`), `GET /api/v1/analyses/:jobId`는 `X-Marionette-Project-Id`를 필수로 검증해 타 프로젝트 잡 조회를 `404 NOT_FOUND`로 차단한다.
 - **검토 플래그 통일**: `advisoryOnly: true`와 `requiresHumanReview: true`는 잡 최상위(`AnalysisJobResponse`)와 `report.provenance` 양쪽에 모두 고정 노출된다.
 
 | 메서드 · 경로 | 필수 헤더 | 응답 |

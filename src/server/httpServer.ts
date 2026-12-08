@@ -29,7 +29,7 @@ export interface ScenarioEngineServerOptions {
   jobStore?: AnalysisJobStore;
   /**
    * Optional shared BFF service bearer token.
-   * Mandatory whenever binding to a non-loopback interface (`startScenarioEngineServer`).
+   * Mandatory whenever binding to a non-loopback interface.
    */
   serviceToken?: string;
 }
@@ -39,8 +39,15 @@ export interface StartServerOptions extends ScenarioEngineServerOptions {
   port?: number;
 }
 
-export interface ScenarioEngineServerHandle {
-  server: Server;
+/**
+ * Public handle returned by `startScenarioEngineServer`.
+ * Intentionally does NOT expose raw `node:http.Server` so callers cannot bypass
+ * the fail-closed non-loopback serviceToken bind guard.
+ */
+export interface StartedScenarioEngineServer {
+  host: string;
+  port: number;
+  baseUrl: string;
   jobStore: AnalysisJobStore;
   close(): Promise<void>;
 }
@@ -115,8 +122,9 @@ function assertJsonContentType(req: IncomingMessage): void {
 }
 
 /**
- * Reads request body with both Content-Length pre-check and streaming byte limit.
- * Never throws mid-stream so the socket stays open long enough to send a clean 413 JSON response.
+ * Reads request body with immediate early rejection on oversized `Content-Length`
+ * or streaming byte limit exceeding `maxBytes`, pausing the request stream immediately
+ * so the server sends 413 JSON + `Connection: close` without waiting for client EOF.
  */
 async function readBoundedBody(
   req: IncomingMessage,
@@ -126,47 +134,48 @@ async function readBoundedBody(
   if (rawLen !== undefined) {
     const parsedLen = Number.parseInt(rawLen, 10);
     if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
-      // Drain remaining bytes without buffering so TCP never sends RST before the 413 JSON response is read
-      return await new Promise((resolveBody, rejectBody) => {
-        if (req.complete) {
-          resolveBody({ exceeded: true });
-          return;
-        }
-        req.once("end", () => resolveBody({ exceeded: true }));
-        req.once("error", rejectBody);
-        req.resume();
-      });
+      req.pause();
+      return { exceeded: true };
     }
   }
 
   return await new Promise((resolveBody, rejectBody) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
-    let exceeded = false;
+    let settled = false;
 
-    req.on("data", (chunk: Buffer | string) => {
-      if (exceeded) return;
+    const onData = (chunk: Buffer | string): void => {
+      if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       totalBytes += buf.byteLength;
       if (totalBytes > maxBytes) {
-        exceeded = true;
+        settled = true;
         chunks.length = 0;
+        req.off("data", onData);
+        req.off("end", onEnd);
+        req.off("error", onError);
+        req.pause();
+        resolveBody({ exceeded: true });
         return;
       }
       chunks.push(buf);
-    });
+    };
 
-    req.on("end", () => {
-      if (exceeded) {
-        resolveBody({ exceeded: true });
-      } else {
-        resolveBody({ exceeded: false, buffer: Buffer.concat(chunks) });
-      }
-    });
+    const onEnd = (): void => {
+      if (settled) return;
+      settled = true;
+      resolveBody({ exceeded: false, buffer: Buffer.concat(chunks) });
+    };
 
-    req.on("error", (err) => {
+    const onError = (err: Error): void => {
+      if (settled) return;
+      settled = true;
       rejectBody(err);
-    });
+    };
+
+    req.on("data", onData);
+    req.once("end", onEnd);
+    req.once("error", onError);
   });
 }
 
@@ -178,9 +187,13 @@ export function isLoopbackHost(host: string): boolean {
   return LOOPBACK_HOSTS.has(host.trim().toLowerCase());
 }
 
-export function createScenarioEngineServer(
+/**
+ * Internal server builder — not exported publicly so all network bindings must pass
+ * through `startScenarioEngineServer`'s fail-closed trust-boundary guard.
+ */
+function buildInternalEngineServer(
   options: ScenarioEngineServerOptions = {},
-): ScenarioEngineServerHandle {
+): { server: Server; jobStore: AnalysisJobStore; close(): Promise<void> } {
   const ownsStore = !options.jobStore;
   const jobStore = options.jobStore ?? createSqliteJobStore(options.dbPath);
   const serviceToken =
@@ -229,6 +242,9 @@ export function createScenarioEngineServer(
             ),
             { Connection: "close" },
           );
+          res.once("finish", () => {
+            res.socket?.end();
+          });
           return;
         }
 
@@ -379,12 +395,13 @@ export function createScenarioEngineServer(
 }
 
 /**
- * Starts the HTTP adapter server with enforced trust-boundary rules:
- * defaults to loopback (`127.0.0.1`), and refuses non-loopback bindings unless `serviceToken` is configured.
+ * Only public HTTP server entrypoint.
+ * Enforces fail-closed trust-boundary rules: defaults to loopback (`127.0.0.1`),
+ * and refuses non-loopback bindings unless `serviceToken` is configured.
  */
 export async function startScenarioEngineServer(
   options: StartServerOptions = {},
-): Promise<ScenarioEngineServerHandle & { host: string; port: number; baseUrl: string }> {
+): Promise<StartedScenarioEngineServer> {
   const host = options.host ?? DEFAULT_BIND_HOST;
   const port = options.port ?? 0;
   const effectiveToken =
@@ -397,7 +414,7 @@ export async function startScenarioEngineServer(
     );
   }
 
-  const handle = createScenarioEngineServer(options);
+  const handle = buildInternalEngineServer(options);
   try {
     await new Promise<void>((resolveListen, rejectListen) => {
       handle.server.once("error", rejectListen);
@@ -414,9 +431,10 @@ export async function startScenarioEngineServer(
   const addr = handle.server.address() as AddressInfo;
   const boundHost = addr.address.includes(":") ? `[${addr.address}]` : addr.address;
   return {
-    ...handle,
     host: addr.address,
     port: addr.port,
     baseUrl: `http://${boundHost}:${addr.port}`,
+    jobStore: handle.jobStore,
+    close: handle.close,
   };
 }

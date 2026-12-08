@@ -86,6 +86,7 @@ export type ScriptSceneRecord = z.infer<typeof ScriptSceneRecordSchema>;
 
 /**
  * Full Production OS `ScriptVersionRecord` mirror (`p1-runtime.ts` L46-62).
+ * All author/revision/approval keys are required (nullable when draft) so missing keys are rejected.
  */
 export const ScriptVersionRecordSchema = z.object({
   id: z.string().trim().min(1).max(80),
@@ -93,15 +94,15 @@ export const ScriptVersionRecordSchema = z.object({
   versionNumber: z.number().int().positive(),
   title: z.string().trim().min(1).max(500),
   contentHash: Sha256HexSchema,
-  authorId: z.string().min(1).optional(),
-  authorName: z.string().min(1).optional(),
+  authorId: z.string().min(1),
+  authorName: z.string().min(1),
   status: z.enum(["draft", "approved"]),
-  revisionNote: z.string().optional(),
+  revisionNote: z.string(),
   scenes: z.array(ScriptSceneRecordSchema).min(1).max(ENGINE_LIMITS.MAX_SCENES),
-  approvedBy: z.string().nullable().optional(),
-  approvedRole: z.string().nullable().optional(),
-  approvedAt: z.string().nullable().optional(),
-  approvalReason: z.string().nullable().optional(),
+  approvedBy: z.string().nullable(),
+  approvedRole: z.string().nullable(),
+  approvedAt: z.string().nullable(),
+  approvalReason: z.string().nullable(),
   createdAt: z.string().min(1),
 });
 
@@ -389,7 +390,7 @@ export function normalizeScenesWithPersistentIds(
           )
         : extractCharactersFromBlocks(blocks);
 
-    return {
+    const record: ScriptSceneRecord = {
       sceneId,
       sceneNumber,
       heading,
@@ -398,5 +399,16 @@ export function normalizeScenesWithPersistentIds(
       characters,
       blocks,
     };
+
+    // Enforce the exact same Zod contract used by analyzeScript so parser output never fails downstream analysis
+    const validated = ScriptSceneRecordSchema.safeParse(record);
+    if (!validated.success) {
+      throw new EngineError(
+        "INVALID_INPUT",
+        `Normalized scene at index ${index} violates engine contract limits`,
+        { issueCount: validated.error.issues.length },
+      );
+    }
+    return validated.data;
   });
 }

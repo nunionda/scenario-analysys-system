@@ -203,12 +203,54 @@ Welcome to the party.
     });
     expect(importFdx(exported).scenes).toHaveLength(2);
 
-    // Truncated FDX missing </FinalDraft> MUST fail
+    // Truncated FDX missing </FinalDraft> MUST fail without echoing arbitrary tag names
     const truncatedFdx = `<?xml version="1.0"?><FinalDraft><Content><Paragraph Type="Scene Heading"><Text>S#1. 방 - 낮</Text></Paragraph></Content>`;
     expect(() => importFdx(truncatedFdx)).toThrow(/truncated document/);
+
+    // [P2-1] Quoted attribute containing `>` and CDATA MUST parse cleanly
+    const quotedGtFdx = `<?xml version="1.0" encoding="UTF-8"?>
+<FinalDraft DocumentType="Script" Version="5">
+  <Content>
+    <Paragraph Label="Act 1 > Beat 2" Type="Scene Heading" Number="S001">
+      <Text><![CDATA[S#1. 소품실 > 내부 - 낮]]></Text>
+    </Paragraph>
+    <Paragraph Type="Action"><Text>문이 열린다.</Text></Paragraph>
+  </Content>
+</FinalDraft>`;
+    const quotedParsed = importFdx(quotedGtFdx);
+    expect(quotedParsed.scenes).toHaveLength(1);
+    expect(quotedParsed.scenes[0]?.heading).toBe("S#1. 소품실 > 내부 - 낮");
 
     // XXE MUST fail
     const xxeXml = `<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><FinalDraft><Content><Paragraph Type="Action"><Text>&xxe;</Text></Paragraph></Content></FinalDraft>`;
     expect(() => importFdx(xxeXml)).toThrow(/DOCTYPE and ENTITY/);
+  });
+
+  test("[P1-1] enforces shared speaker/sceneNumber limits at parser boundary (limit passes, limit+1 fails)", () => {
+    const speaker200 = "A".repeat(200);
+    const speaker201 = "A".repeat(201);
+    const okSpeaker = parseScreenplayToScenes(
+      `INT. ROOM - DAY\n\n@${speaker200}\nHello.`,
+      { projectId: "PRJ_PILOT" },
+    );
+    expect(okSpeaker.scenes[0]?.characters[0]).toBe(speaker200);
+    expect(() =>
+      parseScreenplayToScenes(`INT. ROOM - DAY\n\n@${speaker201}\nHello.`, {
+        projectId: "PRJ_PILOT",
+      }),
+    ).toThrow(/contract limits/);
+
+    const sceneNum64 = "X".repeat(64);
+    const sceneNum65 = "X".repeat(65);
+    const okSceneNum = parseScreenplayToScenes(
+      `INT. ROOM - DAY #${sceneNum64}#\n\nAction.`,
+      { projectId: "PRJ_PILOT" },
+    );
+    expect(okSceneNum.scenes[0]?.sceneNumber).toBe(sceneNum64);
+    expect(() =>
+      parseScreenplayToScenes(`INT. ROOM - DAY #${sceneNum65}#\n\nAction.`, {
+        projectId: "PRJ_PILOT",
+      }),
+    ).toThrow(/contract limits/);
   });
 });

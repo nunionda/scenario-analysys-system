@@ -99,9 +99,20 @@ describe("Deterministic Script Intelligence Engine (P2)", () => {
     ).toBe("tier1");
   });
 
-  test("[P2-7] honors includeFeasibilityDrafts: false by returning feasibility: null", () => {
+  test("[P2-2 & P2-7] includeFeasibilityDrafts: false omits feasibility without changing market budget tier", () => {
     const scenes = buildSampleScenes();
-    const report = runDeterministicAnalysis({
+    const withFeasibility = runDeterministicAnalysis({
+      projectId: "PRJ_PILOT",
+      scriptVersionId: "SCR_PILOT_V1",
+      versionNumber: 1,
+      title: "Feasibility Enabled",
+      contentHash: computeScenesHash(scenes),
+      profile: "kr_feature",
+      scenes,
+      options: { includeFeasibilityDrafts: true },
+    });
+
+    const withoutFeasibility = runDeterministicAnalysis({
       projectId: "PRJ_PILOT",
       scriptVersionId: "SCR_PILOT_V1",
       versionNumber: 1,
@@ -112,7 +123,14 @@ describe("Deterministic Script Intelligence Engine (P2)", () => {
       options: { includeFeasibilityDrafts: false },
     });
 
-    expect(report.feasibility).toBeNull();
+    expect(withFeasibility.feasibility).not.toBeNull();
+    expect(withoutFeasibility.feasibility).toBeNull();
+    expect(withoutFeasibility.market.advisoryScaleBand).toEqual(
+      withFeasibility.market.advisoryScaleBand,
+    );
+    expect(withoutFeasibility.market.advisoryScaleBand.tier).toBe(
+      "mid_commercial",
+    );
   });
 
   test("[P1-2] parser output with >240 char heading round-trips cleanly into analysis engine", () => {

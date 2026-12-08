@@ -469,6 +469,13 @@ export function parseScreenplayToScenes(
 
   if (detected === "fdx") {
     const fdxDoc = importFdx(text);
+    const title = options.title?.trim() || fdxDoc.title;
+    if (title.length > 500) {
+      throw new EngineError(
+        "INVALID_INPUT",
+        "Screenplay title exceeds maximum supported length (500 chars)",
+      );
+    }
     const sceneInputs = fdxDocumentToSceneInputs(fdxDoc);
     const scenes = normalizeScenesWithPersistentIds(
       options.projectId,
@@ -477,7 +484,7 @@ export function parseScreenplayToScenes(
     );
     return {
       format: "fdx",
-      title: options.title?.trim() || fdxDoc.title,
+      title,
       scenes,
       contentHash: computeScenesHash(scenes),
       sourceSha256,
@@ -592,6 +599,14 @@ export function parseScreenplayToScenes(
     };
   });
 
+  const title = options.title?.trim() || "제목 없는 시나리오";
+  if (title.length > 500) {
+    throw new EngineError(
+      "INVALID_INPUT",
+      "Screenplay title exceeds maximum supported length (500 chars)",
+    );
+  }
+
   const scenes = normalizeScenesWithPersistentIds(
     options.projectId,
     sceneInputs,
@@ -600,7 +615,7 @@ export function parseScreenplayToScenes(
 
   return {
     format: detected,
-    title: options.title?.trim() || "제목 없는 시나리오",
+    title,
     scenes,
     contentHash: computeScenesHash(scenes),
     sourceSha256,

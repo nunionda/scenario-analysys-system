@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { isEngineError } from "../contracts/errors.js";
 import {
@@ -9,21 +10,26 @@ import {
   type ScriptSceneRecord,
 } from "../contracts/script.js";
 import {
-  createScenarioEngineServer,
   MAX_JSON_BODY_BYTES,
   startScenarioEngineServer,
-  type ScenarioEngineServerHandle,
 } from "./httpServer.js";
 import { createSqliteJobStore } from "./jobStore.js";
 
+/**
+ * Sends a raw HTTP request that tolerates write-side ECONNRESET/EPIPE when the server
+ * rejects an oversized body early with 413 + Connection: close, while still asserting
+ * receipt of the complete 413 JSON response.
+ */
 function sendRawHttp(options: {
   port: number;
   path: string;
   method: string;
   headers: Record<string, string>;
   chunks: readonly Buffer[];
-}): Promise<{ statusCode: number; body: string }> {
+  keepOpenWithoutEnd?: boolean;
+}): Promise<{ statusCode: number; body: string; connectionHeader: string | undefined }> {
   return new Promise((resolve, reject) => {
+    let settled = false;
     const req = httpRequest(
       {
         host: "127.0.0.1",
@@ -36,22 +42,33 @@ function sendRawHttp(options: {
         const parts: Buffer[] = [];
         res.on("data", (d: Buffer) => parts.push(d));
         res.on("end", () => {
+          if (settled) return;
+          settled = true;
           resolve({
             statusCode: res.statusCode ?? 0,
             body: Buffer.concat(parts).toString("utf8"),
+            connectionHeader: res.headers.connection,
           });
         });
       },
     );
-    req.on("error", reject);
+    req.on("error", (err) => {
+      // Ignore write-side reset after server already initiated early 413 response
+      if (!settled && (err as NodeJS.ErrnoException).code !== "ECONNRESET" && (err as NodeJS.ErrnoException).code !== "EPIPE") {
+        settled = true;
+        reject(err);
+      }
+    });
     for (const chunk of options.chunks) {
       req.write(chunk);
     }
-    req.end();
+    if (!options.keepOpenWithoutEnd) {
+      req.end();
+    }
   });
 }
 
-describe("HTTP Adapter Server (Trust Boundary, 413, Project Scope, Lifecycle)", () => {
+describe("HTTP Adapter Server (Trust Boundary, Early 413, Project Scope, SQLite v2)", () => {
   const SERVICE_TOKEN = "test-bff-secret-token-2026";
   let started: Awaited<ReturnType<typeof startScenarioEngineServer>>;
 
@@ -126,7 +143,7 @@ describe("HTTP Adapter Server (Trust Boundary, 413, Project Scope, Lifecycle)", 
     expect(res.headers.get("x-frame-options")).toBe("DENY");
   });
 
-  test("[P1-5] refuses non-loopback bind without serviceToken and rejects unauthenticated requests with 401", async () => {
+  test("[P1-4 & P1-5] refuses non-loopback bind without serviceToken and rejects unauthenticated requests with 401", async () => {
     try {
       await startScenarioEngineServer({ host: "0.0.0.0", dbPath: ":memory:" });
       expect.unreachable("Expected non-loopback bind without token to fail");
@@ -153,7 +170,6 @@ describe("HTTP Adapter Server (Trust Boundary, 413, Project Scope, Lifecycle)", 
   test("[P1-5 & P2-1] enforces project-scoped idempotency, blocks cross-project GET, and exposes top-level requiresHumanReview", async () => {
     const sharedKey = "shared-idem-key-001";
 
-    // Project A creates job
     const resA = await fetch(`${started.baseUrl}/api/v1/analyses`, {
       method: "POST",
       headers: {
@@ -175,7 +191,6 @@ describe("HTTP Adapter Server (Trust Boundary, 413, Project Scope, Lifecycle)", 
     expect(jobA.advisoryOnly).toBe(true);
     expect(jobA.requiresHumanReview).toBe(true);
 
-    // Project B uses the EXACT SAME Idempotency-Key -> isolated, NO 409 conflict!
     const resB = await fetch(`${started.baseUrl}/api/v1/analyses`, {
       method: "POST",
       headers: {
@@ -191,7 +206,6 @@ describe("HTTP Adapter Server (Trust Boundary, 413, Project Scope, Lifecycle)", 
     expect(jobB.projectId).toBe("PRJ_SEOUL_NOIR");
     expect(jobB.jobId).not.toBe(jobA.jobId);
 
-    // Project A can fetch its own job
     const getOwn = await fetch(`${started.baseUrl}/api/v1/analyses/${jobA.jobId}`, {
       headers: {
         Authorization: `Bearer ${SERVICE_TOKEN}`,
@@ -200,7 +214,6 @@ describe("HTTP Adapter Server (Trust Boundary, 413, Project Scope, Lifecycle)", 
     });
     expect(getOwn.status).toBe(200);
 
-    // Project B attempting to fetch Project A's jobId MUST be blocked (404 NOT_FOUND)
     const getCross = await fetch(
       `${started.baseUrl}/api/v1/analyses/${jobA.jobId}`,
       {
@@ -239,58 +252,69 @@ describe("HTTP Adapter Server (Trust Boundary, 413, Project Scope, Lifecycle)", 
     expect(unknownText).not.toContain("secret-probe-xyz");
   });
 
-  test("[P1-4] guarantees clean 413 JSON response for both fixed Content-Length and chunked oversized bodies", async () => {
-    const oversizedPayload = Buffer.alloc(MAX_JSON_BODY_BYTES + 2048, 0x61); // 'a'
-
-    // 1. Fixed Content-Length > 5 MiB
-    const fixedRes = await sendRawHttp({
+  test("[P1-4 & P2-4] immediately returns 413 JSON + Connection: close for stalled fixed-length AND stalled chunked oversized requests", async () => {
+    // 1. Stalled fixed Content-Length > 5 MiB (client sends only 16 bytes and NEVER finishes)
+    const fixedEarly = await sendRawHttp({
       port: started.port,
       path: "/api/v1/analyses",
       method: "POST",
       headers: {
         Authorization: `Bearer ${SERVICE_TOKEN}`,
         "Content-Type": "application/json",
-        "Idempotency-Key": "fixed-413-key",
-        "Content-Length": String(oversizedPayload.byteLength),
+        "Idempotency-Key": "fixed-early-413",
+        "Content-Length": String(MAX_JSON_BODY_BYTES + 4096),
       },
-      chunks: [oversizedPayload],
+      chunks: [Buffer.from('{"partial":true}')],
+      keepOpenWithoutEnd: true,
     });
-    expect(fixedRes.statusCode).toBe(413);
+    expect(fixedEarly.statusCode).toBe(413);
+    expect(fixedEarly.connectionHeader?.toLowerCase()).toBe("close");
     expect(
-      (JSON.parse(fixedRes.body) as { error: { code: string } }).error.code,
+      (JSON.parse(fixedEarly.body) as { error: { code: string } }).error.code,
     ).toBe("PAYLOAD_TOO_LARGE");
 
-    // 2. Chunked Transfer-Encoding > 5 MiB (no Content-Length)
-    const half = Math.ceil(oversizedPayload.byteLength / 2);
-    const chunkedRes = await sendRawHttp({
+    // 2. Stalled chunked > 5 MiB (client exceeds limit and NEVER calls req.end())
+    const oversizedChunk = Buffer.alloc(MAX_JSON_BODY_BYTES + 2048, 0x61);
+    const chunkedEarly = await sendRawHttp({
       port: started.port,
       path: "/api/v1/analyses",
       method: "POST",
       headers: {
         Authorization: `Bearer ${SERVICE_TOKEN}`,
         "Content-Type": "application/json",
-        "Idempotency-Key": "chunked-413-key",
+        "Idempotency-Key": "chunked-early-413",
         "Transfer-Encoding": "chunked",
       },
-      chunks: [oversizedPayload.subarray(0, half), oversizedPayload.subarray(half)],
+      chunks: [oversizedChunk],
+      keepOpenWithoutEnd: true,
     });
-    expect(chunkedRes.statusCode).toBe(413);
+    expect(chunkedEarly.statusCode).toBe(413);
+    expect(chunkedEarly.connectionHeader?.toLowerCase()).toBe("close");
     expect(
-      (JSON.parse(chunkedRes.body) as { error: { code: string } }).error.code,
+      (JSON.parse(chunkedEarly.body) as { error: { code: string } }).error.code,
     ).toBe("PAYLOAD_TOO_LARGE");
   });
 
-  test("[P2-5] close() before listen() succeeds cleanly and disk SQLite persists across restarts with separate-connection conflict detection", async () => {
-    // 1. close() before listen() must NOT throw ERR_SERVER_NOT_RUNNING and must close owned store
-    const unstarted: ScenarioEngineServerHandle = createScenarioEngineServer({
-      dbPath: ":memory:",
-    });
-    await expect(unstarted.close()).resolves.toBeUndefined();
-
-    // 2. Disk-backed SQLite persistence across restart + separate connection idempotency conflict
-    const tempDir = mkdtempSync(join(tmpdir(), "scenario-engine-test-"));
+  test("[P1-3 & P2-5] opens legacy 6224be0 SQLite DB without failing, persists v2 jobs across restarts, and detects conflicts", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "scenario-engine-legacy-"));
     const dbFile = join(tempDir, "jobs.sqlite");
     try {
+      // Seed a legacy 6224be0 `analysis_jobs` table WITHOUT `project_id`
+      const legacyDb = new DatabaseSync(dbFile);
+      legacyDb.exec(`
+        CREATE TABLE analysis_jobs (
+          job_id TEXT PRIMARY KEY,
+          idempotency_key TEXT UNIQUE NOT NULL,
+          request_hash TEXT NOT NULL,
+          status TEXT NOT NULL,
+          response_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        ) STRICT;
+      `);
+      legacyDb.close();
+
+      // Starting server on the legacy DB file MUST succeed cleanly using `analysis_jobs_v2`
       const s1 = await startScenarioEngineServer({ dbPath: dbFile });
       let createdJobId = "";
       try {
@@ -308,7 +332,7 @@ describe("HTTP Adapter Server (Trust Boundary, 413, Project Scope, Lifecycle)", 
         await s1.close();
       }
 
-      // Separate connection & restarted server see the persisted job and detect conflict
+      // Separate connection sees persisted v2 job, detects conflict, and preserves legacy table
       const store2 = createSqliteJobStore(dbFile);
       try {
         const found = store2.findByProjectAndJobId("PRJ_PILOT", createdJobId);

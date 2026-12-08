@@ -144,8 +144,22 @@ function parseStrictXmlRoot(xml: string): XmlNode {
       continue;
     }
 
-    const gt = stripped.indexOf(">", lt + 1);
-    if (gt === -1) {
+    // Scan until closing `>` while respecting single/double-quoted attribute values
+    let gt = -1;
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = lt + 1; i < len; i += 1) {
+      const ch = stripped[i];
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+      } else if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+      } else if (ch === ">" && !inSingle && !inDouble) {
+        gt = i;
+        break;
+      }
+    }
+    if (gt === -1 || inSingle || inDouble) {
       throw new EngineError("INVALID_INPUT", "Invalid FDX XML: unclosed tag");
     }
 
@@ -163,7 +177,7 @@ function parseStrictXmlRoot(xml: string): XmlNode {
       if (!top || top.tag !== closeName) {
         throw new EngineError(
           "INVALID_INPUT",
-          `Invalid FDX XML: mismatched closing tag </${closeName}>`,
+          "Invalid FDX XML: mismatched closing tag",
         );
       }
       continue;
@@ -201,10 +215,9 @@ function parseStrictXmlRoot(xml: string): XmlNode {
   }
 
   if (stack.length > 0) {
-    const unclosed = stack[stack.length - 1]!.tag;
     throw new EngineError(
       "INVALID_INPUT",
-      `Invalid FDX XML: truncated document with unclosed <${unclosed}> tag`,
+      "Invalid FDX XML: truncated document with unclosed tag",
     );
   }
   if (!root) {

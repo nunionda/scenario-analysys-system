@@ -57,8 +57,10 @@ export function createSqliteJobStore(dbPath?: string): AnalysisJobStore {
 
   try {
     db.exec("PRAGMA busy_timeout = 5000;");
+    // Versioned table `analysis_jobs_v2` isolates project-scoped schema so legacy `analysis_jobs`
+    // files (without `project_id`) open without startup failure and remain intact.
     db.exec(`
-      CREATE TABLE IF NOT EXISTS analysis_jobs (
+      CREATE TABLE IF NOT EXISTS analysis_jobs_v2 (
         job_id TEXT PRIMARY KEY,
         project_id TEXT NOT NULL,
         idempotency_key TEXT NOT NULL,
@@ -72,13 +74,13 @@ export function createSqliteJobStore(dbPath?: string): AnalysisJobStore {
     `);
 
     selectByProjectKey = db.prepare(
-      "SELECT * FROM analysis_jobs WHERE project_id = ? AND idempotency_key = ?",
+      "SELECT * FROM analysis_jobs_v2 WHERE project_id = ? AND idempotency_key = ?",
     );
     selectByProjectJobId = db.prepare(
-      "SELECT * FROM analysis_jobs WHERE project_id = ? AND job_id = ?",
+      "SELECT * FROM analysis_jobs_v2 WHERE project_id = ? AND job_id = ?",
     );
     insertJob = db.prepare(`
-      INSERT INTO analysis_jobs (
+      INSERT INTO analysis_jobs_v2 (
         job_id, project_id, idempotency_key, request_hash, status, response_json, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
