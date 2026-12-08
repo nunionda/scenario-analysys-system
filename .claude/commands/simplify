@@ -4,6 +4,6 @@ Changed files: $(/usr/bin/env bash -c 'git diff --name-only HEAD 2>/dev/null || 
 
 Instructions:
 1. Read each changed file.
-2. Look for: duplication, unnecessary complexity, unused imports/variables, overly verbose code.
+2. Look for: duplication, unnecessary complexity, unused imports/variables, overly verbose code, or violations of `AGENTS.md` (advisoryOnly, no script text in logs).
 3. Simplify where possible without changing behavior.
-4. Run `bun run typecheck` and `bun run test` to verify nothing broke.
+4. Run `npm run check` to verify nothing broke.

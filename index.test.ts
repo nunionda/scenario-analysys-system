@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 
-test("scenario-analysys-system skeleton", () => {
+test("scenario-analysis-engine package skeleton", () => {
   expect(true).toBe(true);
 });

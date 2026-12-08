@@ -1,4 +1,4 @@
-Commit all staged changes, push to remote, and create a pull request.
+Commit all staged changes on the current topic branch (never directly on `main`).
 
 Current branch: $(/usr/bin/env bash -c 'git branch --show-current')
 Git status: $(/usr/bin/env bash -c 'git status --short')
@@ -6,8 +6,8 @@ Recent commits: $(/usr/bin/env bash -c 'git log --oneline -5')
 Diff stats: $(/usr/bin/env bash -c 'git diff --cached --stat')
 
 Instructions:
-1. Run `bun run lint:claude && bun run test` to verify before committing.
-2. Stage any unstaged changes if needed (`git add`).
-3. Write a clear, concise commit message summarizing the changes.
-4. Commit, push to the current branch (create remote branch if needed).
-5. Create a PR with `gh pr create` — include a summary and test plan.
+1. Confirm the current branch is NOT `main`.
+2. Run `npm run check` to verify lint, typecheck, tests, and build pass before committing.
+3. Stage intended changes (`git add`).
+4. Write a clear, concise commit message summarizing the changes.
+5. Push and create a PR only after independent Codex review and owner approval.

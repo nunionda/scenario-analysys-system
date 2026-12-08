@@ -1,3 +1,7 @@
+> **[외부 참고 리서치 — 사내 정책·계약 비승격]**  
+> 이 문서는 2026년 외부 공개 자료·벤치마크를 수집한 리서치 참고본입니다.  
+> `AGENTS.md` 불변 원칙 4 및 `AGENT_CONSTITUTION.md` Article 2에 따라 본 문서에 기재된 외부 수치(ScriptBook 정확도, 해외 ROI 기준, MPAA 단일 기준 등)를 사내 정책·법무·회계 기준이나 구현 완료 사실로 자동 승격하지 않습니다. 실제 아키텍처·계약·기술 스택은 `docs/ARCHITECTURE.md`, `docs/TECH_STACK.md`, `docs/API_AND_DOMAIN_CONTRACT.md`를 단일 기준(SSOT)으로 따릅니다.
+
 # **할리우드 시나리오 의사결정 지능 시스템(Script Intelligence System) 아키텍처 및 구축 프레임워크**
 
 ## **현대 영화 제작 환경의 데이터 중심 전환**

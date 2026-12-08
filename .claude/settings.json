@@ -1,11 +1,12 @@
 {
   "allowedCommands": [
-    "bun run typecheck",
-    "bun run test",
-    "bun run test:file",
-    "bun run lint",
-    "bun run lint:file",
-    "bun run lint:claude",
+    "npm run typecheck",
+    "npm run test",
+    "npm run test:file",
+    "npm run lint",
+    "npm run lint:file",
+    "npm run build",
+    "npm run check",
     "git status",
     "git diff",
     "git log",
@@ -20,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bun run lint:file -- \"$CLAUDE_FILE_PATH\" --fix 2>/dev/null || true"
+            "command": "npx eslint \"$CLAUDE_FILE_PATH\" --fix 2>/dev/null || true"
           }
         ]
       }
